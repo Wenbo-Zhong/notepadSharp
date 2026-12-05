@@ -340,6 +340,7 @@ public:
 	void Init(WindowID wid) override;
 	void Init(SurfaceID sid, WindowID wid) override;
 	std::unique_ptr<Surface> AllocatePixMap(int width, int height) override;
+	std::unique_ptr<Surface> CreateMeasurementSurface(Technology technology) override;
 
 	void SetMode(SurfaceMode mode_) override;
 
@@ -369,6 +370,8 @@ public:
 	void Copy(PRectangle rc, Point from, Surface &surfaceSource) override;
 
 	std::unique_ptr<IScreenLineLayout> Layout(const IScreenLine *screenLine) override;
+	bool SupportsTextLayout() const noexcept override { return true; }
+	void DrawTextLayout(const IScreenLine *, const std::vector<ColourRGBA> &, Point) override;
 
 	void DrawTextCommon(PRectangle rc, const Font *font_, XYPOSITION ybase, std::string_view text, int codePageOverride, UINT fuOptions);
 
@@ -478,6 +481,15 @@ std::unique_ptr<Surface> SurfaceD2D::AllocatePixMap(int width, int height) {
 
 void SurfaceD2D::SetMode(SurfaceMode mode_) {
 	mode = mode_;
+}
+
+std::unique_ptr<Surface> SurfaceD2D::CreateMeasurementSurface(Technology) {
+	auto result = std::make_unique<SurfaceD2D>();
+	result->deviceScaleFactor = deviceScaleFactor;
+	result->logPixelsY = logPixelsY;
+	result->renderingParams = renderingParams;
+	result->SetMode(mode);
+	return result;
 }
 
 HRESULT SurfaceD2D::GetBitmap(ID2D1Bitmap **ppBitmap) {
@@ -1014,6 +1026,7 @@ class ScreenLineLayout : public IScreenLineLayout {
 	std::string text;
 	std::wstring buffer;
 	std::vector<BlobInline> blobs;
+	XYPOSITION emptyCaret = 0;
 	// textLayout depends on blobs so must be declared after blobs so it is destroyed before blobs.
 	TextLayout textLayout;
 	static void FillTextLayoutFormats(const IScreenLine *screenLine, IDWriteTextLayout *textLayout, std::vector<BlobInline> &blobs);
@@ -1030,6 +1043,7 @@ public:
 	size_t PositionFromX(XYPOSITION xDistance, bool charPosition) override;
 	XYPOSITION XFromPosition(size_t caretPosition) override;
 	std::vector<Interval> FindRangeIntervals(size_t start, size_t end) override;
+	void Draw(ID2D1RenderTarget *target, const std::vector<ColourRGBA> &foreground, Point baseline);
 };
 
 // Each char can have its own style, so we fill the textLayout with the textFormat of each char
@@ -1050,20 +1064,17 @@ void ScreenLineLayout::FillTextLayoutFormats(const IScreenLine *screenLine, IDWr
 		const UINT32 codeUnits = UTF16LengthFromUTF8ByteCount(byteCount);
 		const DWRITE_TEXT_RANGE textRange = { layoutPosition, codeUnits };
 
-		XYPOSITION representationWidth = screenLine->RepresentationWidth(bytePosition);
+XYPOSITION representationWidth = screenLine->RepresentationWidth(bytePosition);
 		if ((representationWidth == 0.0f) && (screenLine->Text()[bytePosition] == '\t')) {
-			D2D1_POINT_2F realPt {};
-			DWRITE_HIT_TEST_METRICS realCaretMetrics {};
-			textLayout->HitTestTextPosition(
-				layoutPosition,
-				false, // trailing if false, else leading edge
-				&realPt.x,
-				&realPt.y,
-				&realCaretMetrics
-			);
-
-			const XYPOSITION nextTab = screenLine->TabPositionAfter(realPt.x);
-			representationWidth = nextTab - realPt.x;
+			// A visual caret in an RTL run is not the logical prefix width.
+			// Sum its ranges, including the preceding inline representations.
+			UINT32 count = 0;
+			textLayout->HitTestTextRange(0, layoutPosition, 0, 0, nullptr, 0, &count);
+			std::vector<DWRITE_HIT_TEST_METRICS> ranges(count);
+			if (count) textLayout->HitTestTextRange(0, layoutPosition, 0, 0, ranges.data(), count, &count);
+			XYPOSITION x = 0;
+			for (const auto &range : ranges) x += range.width;
+			representationWidth = screenLine->TabPositionAfter(x) - x;
 		}
 		if (representationWidth > 0.0f) {
 			blobs.emplace_back(representationWidth);
@@ -1077,7 +1088,7 @@ void ScreenLineLayout::FillTextLayoutFormats(const IScreenLine *screenLine, IDWr
 		}
 
 		const unsigned int fontFamilyNameSize = pfm->pTextFormat->GetFontFamilyNameLength();
-		std::wstring fontFamilyName(fontFamilyNameSize, 0);
+		std::wstring fontFamilyName(fontFamilyNameSize + 1, 0);
 		const HRESULT hrFamily = pfm->pTextFormat->GetFontFamilyName(fontFamilyName.data(), fontFamilyNameSize + 1);
 		if (SUCCEEDED(hrFamily)) {
 			textLayout->SetFontFamilyName(fontFamilyName.c_str(), textRange);
@@ -1088,7 +1099,7 @@ void ScreenLineLayout::FillTextLayoutFormats(const IScreenLine *screenLine, IDWr
 		textLayout->SetFontStyle(pfm->pTextFormat->GetFontStyle(), textRange);
 
 		const unsigned int localeNameSize = pfm->pTextFormat->GetLocaleNameLength();
-		std::wstring localeName(localeNameSize, 0);
+		std::wstring localeName(localeNameSize + 1, 0);
 		const HRESULT hrLocale = pfm->pTextFormat->GetLocaleName(localeName.data(), localeNameSize + 1);
 		if (SUCCEEDED(hrLocale)) {
 			textLayout->SetLocaleName(localeName.c_str(), textRange);
@@ -1096,9 +1107,9 @@ void ScreenLineLayout::FillTextLayoutFormats(const IScreenLine *screenLine, IDWr
 
 		textLayout->SetFontStretch(pfm->pTextFormat->GetFontStretch(), textRange);
 
-		IDWriteFontCollection *fontCollection = nullptr;
-		if (SUCCEEDED(pfm->pTextFormat->GetFontCollection(&fontCollection))) {
-			textLayout->SetFontCollection(fontCollection, textRange);
+		ComPtr<IDWriteFontCollection> fontCollection;
+		if (SUCCEEDED(pfm->pTextFormat->GetFontCollection(fontCollection.GetAddressOf()))) {
+			textLayout->SetFontCollection(fontCollection.Get(), textRange);
 		}
 
 		bytePosition += byteCount;
@@ -1125,8 +1136,12 @@ UINT32 ScreenLineLayout::GetPositionInLayout(std::string_view text, size_t posit
 
 ScreenLineLayout::ScreenLineLayout(const IScreenLine *screenLine) {
 	// If the text is empty, then no need to go through this function
-	if (!screenLine || !screenLine->Length())
+	if (!screenLine)
 		return;
+	if (!screenLine->Length()) {
+		emptyCaret = screenLine->RightToLeft() ? screenLine->Width() : 0;
+		return;
+	}
 
 	text = screenLine->Text();
 
@@ -1148,9 +1163,14 @@ ScreenLineLayout::ScreenLineLayout(const IScreenLine *screenLine) {
 	if (!textLayout) {
 		return;
 	}
+	textLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
 	// Fill the textLayout chars with their own formats
 	FillTextLayoutFormats(screenLine, textLayout.Get(), blobs);
+	textLayout->SetReadingDirection(screenLine->RightToLeft() ?
+		DWRITE_READING_DIRECTION_RIGHT_TO_LEFT : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+	// LEADING is the right edge for an RTL paragraph, the left edge for LTR.
+	textLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 }
 
 // Get the position from the provided x
@@ -1210,7 +1230,7 @@ size_t ScreenLineLayout::PositionFromX(XYPOSITION xDistance, bool charPosition) 
 
 XYPOSITION ScreenLineLayout::XFromPosition(size_t caretPosition) {
 	if (!textLayout) {
-		return 0.0;
+		return emptyCaret;
 	}
 	// Convert byte positions to wchar_t positions
 	const UINT32 position = GetPositionInLayout(text, caretPosition);
@@ -1293,6 +1313,37 @@ std::vector<Interval> ScreenLineLayout::FindRangeIntervals(size_t start, size_t 
 
 std::unique_ptr<IScreenLineLayout> SurfaceD2D::Layout(const IScreenLine *screenLine) {
 	return std::make_unique<ScreenLineLayout>(screenLine);
+}
+
+void ScreenLineLayout::Draw(ID2D1RenderTarget *target, const std::vector<ColourRGBA> &foreground, Point baseline) {
+	if (!textLayout || !target || text.empty()) return;
+	BrushSolid defaultBrush;
+	for (size_t position = 0; position < text.size();) {
+		const ColourRGBA colour = foreground[position];
+		size_t end = position + 1;
+		while (end < text.size() && foreground[end] == colour) ++end;
+		BrushSolid brush;
+		if (SUCCEEDED(target->CreateSolidColorBrush(ColorFromColourAlpha(colour), brush.GetAddressOf()))) {
+			const UINT32 start = GetPositionInLayout(text, position);
+			const DWRITE_TEXT_RANGE range{start, GetPositionInLayout(text, end) - start};
+			textLayout->SetDrawingEffect(brush.Get(), range);
+			if (!defaultBrush) defaultBrush = brush;
+		}
+		position = end;
+	}
+	DWRITE_LINE_METRICS metrics{};
+	UINT32 count = 0;
+	if (!defaultBrush || FAILED(textLayout->GetLineMetrics(&metrics, 1, &count))) return;
+	target->DrawTextLayout(DPointFromPoint(Point(baseline.x, baseline.y - metrics.baseline)),
+		textLayout.Get(), defaultBrush.Get(), d2dDrawTextOptions);
+}
+
+void SurfaceD2D::DrawTextLayout(const IScreenLine *screenLine, const std::vector<ColourRGBA> &foreground, Point baseline) {
+	if (!pRenderTarget || !screenLine->Length()) return;
+	const FontDirectWrite *font = FontDirectWrite::Cast(screenLine->FontOfPosition(0));
+	SetFontQuality(font->extraFontFlag);
+	ScreenLineLayout shaped(screenLine);
+	shaped.Draw(pRenderTarget.Get(), foreground, baseline);
 }
 
 void SurfaceD2D::DrawTextCommon(PRectangle rc, const Font *font_, XYPOSITION ybase, std::string_view text, int codePageOverride, UINT fuOptions) {

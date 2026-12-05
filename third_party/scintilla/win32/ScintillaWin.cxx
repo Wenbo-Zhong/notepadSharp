@@ -41,6 +41,7 @@
 #include <commctrl.h>
 #include <richedit.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <zmouse.h>
 #include <ole2.h>
 
@@ -137,7 +138,7 @@ using namespace Scintilla::Internal;
 
 namespace {
 
-const TCHAR callClassName[] = TEXT("CallTip");
+const TCHAR callClassName[] = TEXT("NotepadSharpCallTip");
 
 void SetWindowID(HWND hWnd, int identifier) noexcept {
 	::SetWindowLongPtr(hWnd, GWLP_ID, identifier);
@@ -525,6 +526,7 @@ class ScintillaWin :
 	HRGN hRgnUpdate;
 
 	bool hasOKText;
+	bool hasOKFiles = false;
 
 	CLIPFORMAT cfColumnSelect;
 	CLIPFORMAT cfBorlandIDEBlockType;
@@ -3717,7 +3719,11 @@ STDMETHODIMP ScintillaWin::DragEnter(LPDATAOBJECT pIDataSource, DWORD grfKeyStat
 	FORMATETC fmtu = {CF_UNICODETEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
 	const HRESULT hrHasUText = pIDataSource->QueryGetData(&fmtu);
 	hasOKText = (hrHasUText == S_OK);
-	if (hasOKText) {
+	FORMATETC fmtFiles = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+	hasOKFiles = pIDataSource->QueryGetData(&fmtFiles) == S_OK;
+	if (hasOKFiles) {
+		*pdwEffect = DROPEFFECT_COPY;
+	} else if (hasOKText) {
 		*pdwEffect = EffectFromState(grfKeyState);
 	} else {
 		*pdwEffect = DROPEFFECT_NONE;
@@ -3728,6 +3734,10 @@ STDMETHODIMP ScintillaWin::DragEnter(LPDATAOBJECT pIDataSource, DWORD grfKeyStat
 
 STDMETHODIMP ScintillaWin::DragOver(DWORD grfKeyState, POINTL pt, PDWORD pdwEffect) {
 	try {
+		if (hasOKFiles) {
+			*pdwEffect = DROPEFFECT_COPY;
+			return S_OK;
+		}
 		if (!hasOKText || pdoc->IsReadOnly()) {
 			*pdwEffect = DROPEFFECT_NONE;
 			return S_OK;
@@ -3766,6 +3776,24 @@ STDMETHODIMP ScintillaWin::Drop(LPDATAOBJECT pIDataSource, DWORD grfKeyState,
 			return E_POINTER;
 
 		SetDragPosition(SelectionPosition(Sci::invalidPosition));
+		FORMATETC fmtFiles = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+		STGMEDIUM files{};
+		if (pIDataSource->GetData(&fmtFiles, &files) == S_OK) {
+			const HDROP drop = reinterpret_cast<HDROP>(files.hGlobal);
+			const UINT count = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+			for (UINT i = 0; i < count; ++i) {
+				const UINT length = ::DragQueryFileW(drop, i, nullptr, 0);
+				std::wstring path(length+1, L'\0');
+				::DragQueryFileW(drop, i, path.data(), length+1);
+				const auto utf8 = EncodeWString(std::wstring_view(path.data(), length));
+				NotificationData n{};
+				n.nmhdr.code = Notification::URIDropped; n.text = utf8.c_str();
+				NotifyParent(n);
+			}
+			::ReleaseStgMedium(&files);
+			*pdwEffect = DROPEFFECT_COPY;
+			return S_OK;
+		}
 
 		std::string putf;
 		FORMATETC fmtu = {CF_UNICODETEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
@@ -3850,7 +3878,7 @@ bool ScintillaWin::Register(HINSTANCE hInstance_) noexcept {
 	wndclass.lpfnWndProc = ScintillaWin::SWndProc;
 	wndclass.cbWndExtra = sizeof(ScintillaWin *);
 	wndclass.hInstance = hInstance;
-	wndclass.lpszClassName = L"Scintilla";
+	wndclass.lpszClassName = L"NotepadSharpScintilla";
 	scintillaClassAtom = ::RegisterClassExW(&wndclass);
 	const bool result = 0 != scintillaClassAtom;
 

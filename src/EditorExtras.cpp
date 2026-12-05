@@ -1,16 +1,259 @@
 #include "App.h"
+#include "WorkflowFiles.h"
+#include "LineTransforms.h"
 #include "Scintilla.h"
 #include "SearchOptions.h"
+#include "TextEncoding.h"
+#include "NppPreferences.h"
+#include "TextAlgorithms.h"
+#include "CaseConversion.h"
+#include "SearchSnippet.h"
 #include <algorithm>
 #include <filesystem>
 #include <sstream>
 #include <unordered_set>
 
+namespace {
+struct SelectionEdit { intptr_t begin,end; std::string text; };
+template<class Send>
+void applySelectionEdits(const Send &send,std::vector<SelectionEdit> edits,bool excludeEndInsertion = false) {
+    if (edits.empty()) return;
+    struct Selection { intptr_t anchor,caret,av,cv; };
+    std::vector<Selection> selections;
+    const auto main = send(SCI_GETMAINSELECTION,0,0),count = send(SCI_GETSELECTIONS,0,0);
+    for (intptr_t n = 0;n < count;++n) selections.push_back({
+        send(SCI_GETSELECTIONNANCHOR,n,0),send(SCI_GETSELECTIONNCARET,n,0),
+        send(SCI_GETSELECTIONNANCHORVIRTUALSPACE,n,0),send(SCI_GETSELECTIONNCARETVIRTUALSPACE,n,0)});
+    std::sort(edits.begin(),edits.end(),[](const auto &a,const auto &b) { return a.begin < b.begin; });
+    auto mapped = [&](intptr_t p,bool left) {
+        intptr_t delta = 0;
+        for (const auto &e : edits) {
+            if (p < e.begin || (left && p == e.begin && e.begin == e.end)) break;
+            if (p < e.end) return e.begin+delta+std::min<intptr_t>(p-e.begin,e.text.size());
+            delta += static_cast<intptr_t>(e.text.size())-(e.end-e.begin);
+        }
+        return p+delta;
+    };
+    send(SCI_BEGINUNDOACTION,0,0);
+    for (auto e = edits.rbegin();e != edits.rend();++e) {
+        send(SCI_SETTARGETRANGE,e->begin,e->end);
+        send(SCI_REPLACETARGET,e->text.size(),reinterpret_cast<intptr_t>(e->text.data()));
+    }
+    for (size_t n = 0;n < selections.size();++n) {
+        const auto &s = selections[n];
+        send(SCI_SETSELECTIONNANCHOR,n,mapped(s.anchor,excludeEndInsertion && s.anchor > s.caret));
+        send(SCI_SETSELECTIONNCARET,n,mapped(s.caret,excludeEndInsertion && s.caret > s.anchor));
+        send(SCI_SETSELECTIONNANCHORVIRTUALSPACE,n,s.av); send(SCI_SETSELECTIONNCARETVIRTUALSPACE,n,s.cv);
+    }
+    send(SCI_SETMAINSELECTION,main,0); send(SCI_ENDUNDOACTION,0,0);
+}
+}
+
+void App::transformSelectionCase(Command command) {
+    if (!active() || active()->transient || send(SCI_GETREADONLY)) return;
+    std::vector<SelectionEdit> edits; uint64_t bytes = 0;
+    for (intptr_t n = 0;n < send(SCI_GETSELECTIONS);++n) {
+        const auto a = send(SCI_GETSELECTIONNANCHOR,n),c = send(SCI_GETSELECTIONNCARET,n);
+        const auto first = std::min(a,c),end = std::max(a,c);
+        if (end == first) continue;
+        bytes += end-first;
+        if (bytes > ResourceLimits::mib(settings_.resources.selectionTextMiB)) {
+            host_.alert("大小写转换超过选区文本资源预算，文档保留。"); return;
+        }
+        std::string source(static_cast<size_t>(end-first)+1,0);
+        Sci_TextRangeFull range{{first,end},source.data()};
+        send(SCI_GETTEXTRANGEFULL,0,reinterpret_cast<intptr_t>(&range)); source.pop_back();
+        const auto replacement = convertSelectionCase(source,command);
+        if (replacement != source) edits.push_back({first,end,replacement});
+    }
+    applySelectionEdits([&](unsigned m,uintptr_t w,intptr_t l) { return send(m,w,l); },std::move(edits));
+}
+
+void App::commentSelection(Command command) {
+    if (!active() || active()->transient || send(SCI_GETREADONLY)) return;
+    const auto configuration = syntaxForPath(active()->path,active()->language,active()->customLanguage);
+    const auto syntax = commentSyntax(configuration.lexer,configuration.custom.get(),
+        syntaxThemeLanguage(configuration.properties,configuration.lexer),&settings_);
+    if (syntax.line.empty() && syntax.open.empty()) { host_.alert("当前语言未定义注释符号。"); return; }
+    if (streamCommentCommand(command) && syntax.open.empty())
+        command = command == CmdStreamComment ? CmdCommentLine : CmdUncommentLine;
+    std::vector<SelectionEdit> edits;
+    auto begin = send(SCI_GETSELECTIONSTART),end = send(SCI_GETSELECTIONEND);
+    if (lineCommentCommand(command)) {
+        const auto first = send(SCI_LINEFROMPOSITION,begin);
+        auto last = send(SCI_LINEFROMPOSITION,end);
+        if (last > first && send(SCI_POSITIONFROMLINE,last) == end) --last;
+        uint64_t bytes = 0;
+        for (auto line = first;line <= last;++line) {
+            const auto a = send(SCI_POSITIONFROMLINE,line),b = send(SCI_GETLINEENDPOSITION,line);
+            bytes += b-a;
+            if (bytes > ResourceLimits::mib(settings_.resources.selectionTextMiB)) {
+                host_.alert("注释操作超过选区文本资源预算，文档保留。"); return;
+            }
+            std::string source(static_cast<size_t>(b-a)+1,0);
+            Sci_TextRangeFull range{{a,b},source.data()};
+            send(SCI_GETTEXTRANGEFULL,0,reinterpret_cast<intptr_t>(&range)); source.pop_back();
+            auto result = commentTextLine(source,command,syntax);
+            if (result == source) continue;
+            size_t prefix = 0,suffix = 0;
+            while (prefix < source.size() && prefix < result.size() && source[prefix] == result[prefix]) ++prefix;
+            while (suffix < source.size()-prefix && suffix < result.size()-prefix &&
+                source[source.size()-1-suffix] == result[result.size()-1-suffix]) ++suffix;
+            edits.push_back({a+static_cast<intptr_t>(prefix),b-static_cast<intptr_t>(suffix),
+                result.substr(prefix,result.size()-prefix-suffix)});
+        }
+    } else if (command == CmdStreamComment) {
+        if (begin == end) {
+            const auto line = send(SCI_LINEFROMPOSITION,begin);
+            begin = send(SCI_GETLINEINDENTPOSITION,line); end = send(SCI_GETLINEENDPOSITION,line);
+            send(SCI_SETSEL,begin,end);
+        }
+        edits.push_back({begin,begin,syntax.open+" "}); edits.push_back({end,end," "+syntax.close});
+    } else {
+        const auto length = send(SCI_GETLENGTH),flags = send(SCI_GETSEARCHFLAGS);
+        auto find = [&](const std::string &token,intptr_t from) {
+            send(SCI_SETSEARCHFLAGS,SCFIND_MATCHCASE); send(SCI_SETTARGETRANGE,from,length);
+            return send(SCI_SEARCHINTARGET,token.size(),reinterpret_cast<intptr_t>(token.data()));
+        };
+        for (intptr_t pos = 0;pos <= end;) {
+            const auto a = find(syntax.open,pos);
+            if (a < 0 || a > end) break;
+            const auto b = find(syntax.close,a+syntax.open.size());
+            if (b < 0) break;
+            pos = b+syntax.close.size();
+            if (pos < begin || (begin != end && a == end)) continue;
+            auto openEnd = a+static_cast<intptr_t>(syntax.open.size()),closeBegin = b;
+            if (send(SCI_GETCHARAT,openEnd) == ' ') ++openEnd;
+            if (closeBegin > openEnd && send(SCI_GETCHARAT,closeBegin-1) == ' ') --closeBegin;
+            edits.push_back({a,openEnd,{}}); edits.push_back({closeBegin,pos,{}});
+            if (edits.size() > static_cast<size_t>(settings_.resources.selectionCount)*2) {
+                send(SCI_SETSEARCHFLAGS,flags); host_.alert("块注释数量超过选区资源预算，文档保留。"); return;
+            }
+        }
+        send(SCI_SETSEARCHFLAGS,flags);
+    }
+    applySelectionEdits([&](unsigned m,uintptr_t w,intptr_t l) { return send(m,w,l); },std::move(edits),true);
+}
+
+bool App::validateOpenedEncoding(const std::string &encoding,std::string &error) {
+    std::string bytes;
+    for (const auto &doc : docs_) if (!doc.transient && !sendTo(doc.id,SCI_GETREADONLY)) {
+        if (!TextEncoding::encodeEditorText(documentText(doc.id),encoding,bytes,error)) {
+            error = displayName(doc)+"\n"+error; return false;
+        }
+    }
+    return true;
+}
+bool App::convertOpenedEncoding(const std::string &encoding,std::string &error) {
+    if (!validateOpenedEncoding(encoding,error)) return false;
+    std::vector<int> ids;
+    for (const auto &doc : docs_) if (!doc.transient && !sendTo(doc.id,SCI_GETREADONLY)) ids.push_back(doc.id);
+    for (int id : ids) if (!changeEncoding(id,encoding)) { error = "文档编码转换失败。"; return false; }
+    return true;
+}
+
 bool App::extraCommand(Command command) {
+    if (command >= CmdSplitLines && command <= CmdDateTimeCustom) {
+        if (!active() || active()->transient || send(SCI_GETREADONLY)) return true;
+        send(SCI_BEGINUNDOACTION);
+        if (command == CmdSplitLines || command == CmdJoinLines) {
+            if (command == CmdSplitLines && send(SCI_GETSELECTIONS) != 1) { send(SCI_ENDUNDOACTION); return true; }
+            const auto begin = send(SCI_GETSELECTIONSTART),end = send(SCI_GETSELECTIONEND);
+            const auto first = send(SCI_LINEFROMPOSITION,begin);
+            auto last = send(SCI_LINEFROMPOSITION,end);
+            if (last > first && send(SCI_POSITIONFROMLINE,last) == end) --last;
+            if (command == CmdSplitLines || first != last) {
+                send(SCI_SETSELECTION,send(SCI_GETLINEENDPOSITION,last),send(SCI_POSITIONFROMLINE,first));
+                send(SCI_TARGETFROMSELECTION);
+                if (command == CmdJoinLines) send(SCI_LINESJOIN);
+                else {
+                    const auto width = send(SCI_GETEDGEMODE) == EDGE_NONE ? 0 :
+                        send(SCI_TEXTWIDTH,STYLE_DEFAULT,reinterpret_cast<intptr_t>("P"))*(send(SCI_GETEDGECOLUMN)+1);
+                    send(SCI_LINESSPLIT,width);
+                }
+            }
+        } else if (command == CmdBlankAbove || command == CmdBlankBelow) {
+            const auto line = send(SCI_LINEFROMPOSITION,send(SCI_GETCURRENTPOS));
+            const auto mode = send(SCI_GETEOLMODE);
+            const std::string eol = mode == SC_EOL_CRLF ? "\r\n" : mode == SC_EOL_CR ? "\r" : "\n";
+            const auto pos = command == CmdBlankAbove ? (line == 0 ? 0 : send(SCI_POSITIONFROMLINE,line)-eol.size()) :
+                (line == send(SCI_GETLINECOUNT)-1 ? send(SCI_GETLENGTH) : send(SCI_POSITIONFROMLINE,line+1));
+            send(SCI_INSERTTEXT,pos,reinterpret_cast<intptr_t>(eol.c_str()));
+            send(SCI_SETEMPTYSELECTION,send(SCI_POSITIONFROMLINE,line+(command == CmdBlankBelow)));
+        } else {
+            try {
+                const auto text = editorDateTime(command == CmdDateTimeLong,command == CmdDateTimeCustom,
+                    settings_.dateTimeReverseOrder,settings_.dateTimeFormat);
+                send(SCI_REPLACESEL,0,reinterpret_cast<intptr_t>(text.c_str()));
+            } catch (const std::exception &e) { host_.alert(e.what()); }
+        }
+        send(SCI_ENDUNDOACTION); return true;
+    }
+    if (command >= CmdProperCaseForce && command <= CmdRandomCase) {
+        transformSelectionCase(command); return true;
+    }
+    if (command == CmdToggleComment || (command >= CmdCommentLine && command <= CmdStreamUncomment)) {
+        commentSelection(command); return true;
+    }
     if (referenceCommand(command))
         return true;
+    if (command >= CmdOriginalEncodingBase && command <= CmdOriginalEncodingBase+68) {
+        const auto action = nppEncodingCommand(command,settings_);
+        if (action.encoding.empty()) { host_.alert("原版编码命令无效。"); return true; }
+        if (action.reload) {
+            reloadEncoded(action.encoding);
+        } else if (active()) {
+            if (action.mode) changeEncodingMode(active()->id,action.encoding);
+            else changeEncoding(active()->id,action.encoding);
+        }
+        return true;
+    }
+    if(command==CmdReopenEncoding) {
+        if(active()) {
+            const auto encoding=host_.promptEncoding(active()->encoding,true);
+            if(!encoding.empty()) reloadEncoded(encoding);
+        }
+        return true;
+    }
+    if(command==CmdEncodingChoose||command==CmdEncodingAll) {
+        if(!active()) return true;
+        const auto encoding=host_.promptEncoding(active()->encoding,false);
+        if(encoding.empty()) return true;
+        std::vector<int> targets;
+        if(command==CmdEncodingChoose) targets.push_back(active()->id);
+        else for(const auto &doc:docs_) if(!doc.transient&&!sendTo(doc.id,SCI_GETREADONLY)) targets.push_back(doc.id);
+        // Validate all buffers before changing any encoding.
+        std::string bytes,error;
+        for(int id:targets) if(!TextEncoding::encodeEditorText(documentText(id),encoding,bytes,error)) {
+            host_.alert(displayName(*findDoc(id))+"\n"+error); return true;
+        }
+        for(int id:targets) changeEncoding(id,encoding);
+        return true;
+    }
     const char *encoding = nullptr;
     switch (command) {
+    case CmdMacroName: {
+        const auto name = host_.promptText("保存当前宏（同名会更新）");
+        if (!name.empty() && !saveNamedMacro(name)) host_.alert("无法保存命名宏：请检查名称、录制内容及配置目录。");
+        return true;
+    }
+    case CmdMacroLibrary:
+    case CmdMacroDelete: {
+        const auto names = macroNames();
+        if (names.empty()) { host_.alert("没有已保存的宏。"); return true; }
+        const int selected = host_.chooseItem(command == CmdMacroLibrary ? "运行已保存的宏" : "选择要删除的宏",names);
+        if (selected >= 0 && selected < static_cast<int>(names.size())) {
+            if (command == CmdMacroLibrary) runNamedMacro(names[selected]);
+            else if (!deleteNamedMacro(names[selected])) host_.alert("删除宏失败，宏库保留。");
+        }
+        return true;
+    }
+    case CmdCallTip: showCallTip(false); return true;
+    case CmdImportApi: importApi(); return true;
+    case CmdColumnEditor: insertColumn(host_.promptColumn()); return true;
+    case CmdBookmarkCopy: case CmdBookmarkCut: case CmdBookmarkDelete:
+    case CmdBookmarkKeep: case CmdBookmarkInvert: case CmdBookmarkPaste:
+        bookmarkCommand(command); return true;
     case CmdEncodingUtf8:
         encoding = "UTF-8";
         break;
@@ -27,44 +270,59 @@ bool App::extraCommand(Command command) {
         encoding = "Latin-1";
         break;
     case CmdSaveSession: {
-        auto path = host_.promptSavePath("session.nss");
-        if (!path.empty() && !writeState(path, true))
-            host_.alert("无法保存会话（最多 64 MiB）。");
+        auto path = host_.promptSaveSessionPath("session"+workflowExtension(settings_.sessionExtension,".nss"));
+        if (!path.empty() && !writeState(path, true, true))
+            host_.alert("无法保存会话：任务已取消、内容超过资源设置的上限，或存档目标不可写。");
         return true;
     }
     case CmdLoadSession: {
-        auto path = host_.promptOpenPath();
+        auto path = host_.promptOpenSessionPath();
         if (!path.empty() && !readState(path, true))
-            host_.alert("无法读取会话文件，当前文档保持不变。");
+            host_.alertMessage(nativeMessage(settings_,"SessionFileInvalidError","无法载入会话",
+                "无法读取会话文件，当前文档保持不变。"));
         return true;
     }
     case CmdFindInFolder:
         findInFolder();
         return true;
-    case CmdMacroStart:
+    case CmdReplaceInFolder:
+        findInFolder(true);
+        return true;
+    case CmdCancelSearch:
+        cancelBackground();
+        return true;
+    case CmdMacroStart: {
         if (recordingDoc_) {
             stopMacro();
             return true;
         }
-        if (active() && !active()->transient && !send(SCI_GETREADONLY)) {
+        uint64_t position = 0,length = 0;
+        if ((active() && !active()->transient) || host_.specialMacroTarget(position,length)) {
             macro_.clear();
             macroBytes_ = 0;
-            recordingDoc_ = active()->id;
-            send(SCI_STARTRECORD);
+            recordingLimits_ = settings_.resources;
+            recordingDoc_ = active() ? active()->id : -1;
+            if (active()) send(SCI_STARTRECORD);
+            host_.macroRecordingChanged(true);
             updateStatus();
         }
         return true;
+    }
     case CmdMacroStop:
         stopMacro();
         return true;
-    case CmdMacroRepeat: {
-        const int count = host_.promptNumber("重复运行宏（次数）", 1, 10000);
-        if (count > 0 && count <= 10000)
+case CmdMacroRepeat: {
+        if (host_.showMacroRunner(macroNames(),hasRecordedMacro() && !macroRecording(),
+            [this](const MacroRunRequest &request) {
+                runMacro(request); return macroPlaybackError_;
+            })) return true;
+        const int count = host_.promptNumber("重复运行宏", 1, settings_.resources.macroSteps);
+        if (count > 0)
             playMacro(count);
         return true;
     }
     case CmdMacroToEnd:
-        playMacro(10000, true);
+        playMacro(settings_.resources.macroSteps, true);
         return true;
     case CmdMacroPlay:
         playMacro();
@@ -78,6 +336,10 @@ bool App::extraCommand(Command command) {
     case CmdCompleteWord:
         completeWord(false);
         return true;
+    case CmdCompleteApi: beginCompletion(false,false,1); return true;
+    case CmdCompleteDocumentWord: beginCompletion(false,false,2); return true;
+    case CmdCallTipPrevious: cycleCallTip(-1); return true;
+    case CmdCallTipNext: cycleCallTip(1); return true;
     case CmdAutoComplete:
         autoComplete_ = !autoComplete_;
         if (!autoComplete_)
@@ -109,6 +371,10 @@ bool App::extraCommand(Command command) {
     case CmdSortLengthDesc:
     case CmdSortIgnoreCaseAsc:
     case CmdSortIgnoreCaseDesc:
+    case CmdSortIntegerAsc: case CmdSortIntegerDesc: case CmdSortDecimalAsc: case CmdSortDecimalDesc:
+    case CmdSortNaturalAsc: case CmdSortNaturalDesc:
+    case CmdSortDecimalCommaAsc: case CmdSortDecimalCommaDesc: case CmdSortRandom:
+    case CmdSortLocaleAsc: case CmdSortLocaleDesc:
     case CmdTrimLeading:
     case CmdTrimBoth:
     case CmdSortAsc:
@@ -121,15 +387,52 @@ bool App::extraCommand(Command command) {
     default:
         return false;
     }
-    if (auto *doc = active()) {
-        if (doc->transient)
-            return true;
-        if (doc->encoding != encoding) {
-            doc->encoding = encoding;
-            doc->modified = send(SCI_GETMODIFY) || doc->encoding != doc->savedEncoding;
-            touchTitles();
-        }
+    if (auto *doc = active()) changeEncoding(doc->id,encoding);
+    return true;
+}
+
+bool App::changeEncoding(int id,const std::string &encoding) {
+    auto *doc=findDoc(id);
+    if(!doc||doc->transient||sendTo(id,SCI_GETREADONLY)) return false;
+    std::string bytes,error;
+    if(!TextEncoding::encodeEditorText(documentText(id),encoding,bytes,error)) { host_.alert(error); return false; }
+    doc->encoding=encoding;
+    doc->originalCharset=false;
+    doc->modified=doc->diskChanged||sendTo(id,SCI_GETMODIFY)||doc->encoding!=doc->savedEncoding;
+    touchTitles();
+    return true;
+}
+
+bool App::changeEncodingMode(int id,const std::string &encoding) {
+    auto *doc = findDoc(id);
+    if (!doc || doc->transient || sendTo(id,SCI_GETREADONLY)) return false;
+    const bool unicode = TextEncoding::codecName(encoding).compare(0,4,"UTF-") == 0;
+    const bool wasUnicode = TextEncoding::codecName(doc->encoding).compare(0,4,"UTF-") == 0;
+    if (doc->originalCharset) {
+        // Original charset commands reload source; leaving that mode must also reload,
+        // instead of reinterpreting the already converted UTF-8 editor representation.
+        return reloadEncoded(unicode ? "UTF-8" : encoding,false,encoding);
     }
+    if (unicode == wasUnicode) return changeEncoding(id,encoding);
+    const auto source = documentText(id);
+    std::string internal,text,output,error;
+    if (!TextEncoding::encodeEditorText(source,wasUnicode ? "UTF-8" : doc->encoding,internal,error) ||
+        !TextEncoding::decodeAs(internal,unicode ? "UTF-8" : encoding,text,error) ||
+        !TextEncoding::encode(text,encoding,output,error)) {
+        host_.alert(error+"\n编码模式未改变，原文保留。"); return false;
+    }
+    // Stage decoding and output validation before touching either the shared buffer or metadata.
+    if (text != source) {
+        const auto anchor = sendTo(id,SCI_GETANCHOR),caret = sendTo(id,SCI_GETCURRENTPOS);
+        sendTo(id,SCI_BEGINUNDOACTION);
+        sendTo(id,SCI_SETTARGETRANGE,0,source.size());
+        sendTo(id,SCI_REPLACETARGET,text.size(),reinterpret_cast<intptr_t>(text.data()));
+        sendTo(id,SCI_SETSEL,std::min<intptr_t>(anchor,text.size()),std::min<intptr_t>(caret,text.size()));
+        sendTo(id,SCI_ENDUNDOACTION);
+    }
+    doc->encoding = encoding;
+    doc->modified = doc->diskChanged || sendTo(id,SCI_GETMODIFY) || encoding != doc->savedEncoding;
+    touchTitles();
     return true;
 }
 
@@ -137,91 +440,130 @@ void App::findAllOpen(bool markOnly, bool useRequest, bool currentOnly) {
     auto request = useRequest ? find_ : host_.promptFind(find_, false);
     if (request.cancelled || request.find.empty())
         return;
+    if (markOnly) request.action = FindAction::MarkAll;
+    MacroCaptureGuard capture(*this,!useRequest && markOnly && recordSearch(request));
     find_ = request;
     PreparedSearch query;
     std::string error;
     if (!prepareSearch(find_, query, error)) {
-        host_.findFeedback(error);
+        folderMacroError_ = error; host_.findFeedback(error);
         return;
     }
-    query.allowEmptyAfterMatch = false;
-    const int flags = query.flags;
     std::vector<SearchHit> hits;
     std::ostringstream report;
     report << "搜索：" << find_.find << "\nF4 / Shift+F4 跳转结果；编辑源文档后请重新搜索。\n\n";
-    bool truncated = false;
+    const auto limits = settings_.resources;
+    struct Snapshot {
+        int id,tabWidth;
+        std::string path,label,text;
+        size_t first,last;
+        std::vector<TextMatch> matches;
+    };
+    std::vector<Snapshot> snapshots;
+    size_t sourceBytes = 0;
     for (const auto &doc : docs_) {
         if (doc.transient ||
             ((markOnly || currentOnly || find_.inSelection) && active() && doc.id != active()->id))
             continue;
-        auto s = [&](unsigned msg, uintptr_t w = 0, intptr_t l = 0) { return sendTo(doc.id, msg, w, l); };
-        auto length = s(SCI_GETLENGTH);
+        auto length = sendTo(doc.id,SCI_GETLENGTH);
         intptr_t first = 0;
         if (find_.inSelection) {
             if (!findBounds(first, length))
                 return;
         }
-        if (markOnly) {
-            s(SCI_SETINDICATORCURRENT, 8);
-            s(SCI_INDICATORCLEARRANGE, 0, length);
+        sourceBytes += length;
+        if (sourceBytes > ResourceLimits::mib(limits.searchMemoryMiB)) {
+            host_.findFeedback("打开文档搜索快照超过内存资源预算。"); return;
         }
-        s(SCI_SETSEARCHFLAGS, flags);
-        s(SCI_SETSTATUS, SC_STATUS_OK);
-        intptr_t from = first;
-        while (from <= length) {
-            s(SCI_SETTARGETSTART, from);
-            s(SCI_SETTARGETEND, length);
-            const auto found = searchInTarget(host_, doc.id, query);
-            if (s(SCI_GETSTATUS) == SC_STATUS_WARN_REGEX) {
-                host_.findFeedback("正则表达式无效。");
-                return;
-            }
-            if (found < 0)
-                break;
-            const auto end = s(SCI_GETTARGETEND);
-            if (markOnly) {
-                s(SCI_SETINDICATORCURRENT, 8);
-                s(SCI_INDICATORFILLRANGE, found, end - found);
-            } else {
-                hits.push_back({doc.id, found, end, {}, 0});
-                const auto line = s(SCI_LINEFROMPOSITION, found);
-                const auto start = s(SCI_POSITIONFROMLINE, line), stop = s(SCI_GETLINEENDPOSITION, line);
-                auto snippetEnd = std::min<intptr_t>(stop, start + 300);
-                while (snippetEnd < stop && snippetEnd > start &&
-                       (s(SCI_GETCHARAT, snippetEnd) & 0xc0) == 0x80)
-                    --snippetEnd;
-                Sci_TextRangeFull range{{start, snippetEnd}, nullptr};
-                std::string text(static_cast<size_t>(range.chrg.cpMax - start + 1), '\0');
-                range.lpstrText = text.data();
-                s(SCI_GETTEXTRANGEFULL, 0, reinterpret_cast<intptr_t>(&range));
-                text.resize(text.size() - 1);
-                report << (doc.path.empty() ? displayName(doc) : doc.path) << ":" << (line + 1) << ":"
-                       << (s(SCI_GETCOLUMN, found) + 1) << "  " << text << "\n";
-            }
-            if (!markOnly && hits.size() >= 10000) {
-                truncated = true;
-                break;
-            }
-            if (end > found)
-                from = end;
-            else {
-                if (end == length)
-                    break;
-                from = advanceSearchPosition(host_, doc.id, end);
-            }
-        }
-        if (truncated)
-            break;
+        snapshots.push_back({doc.id,static_cast<int>(sendTo(doc.id,SCI_GETTABWIDTH)),
+            doc.path,doc.path.empty()?displayName(doc):doc.path,documentText(doc.id),
+            static_cast<size_t>(first),static_cast<size_t>(length),{}});
     }
+    bool truncated = false;
+    auto searchRequest = find_; searchRequest.replace.clear();
+    if (!host_.sessionIO(markOnly ? "准备搜索标记" : "搜索打开文档",
+        [&](DiskDocument::Progress &progress,std::string &failure) {
+            size_t matched = 0,bytes = sourceBytes;
+            for (auto &snapshot : snapshots) {
+                TextSearchBudget budget; budget.memoryBytes = ResourceLimits::mib(limits.searchMemoryMiB);
+                budget.timeMs = limits.searchTimeMs; budget.begin = snapshot.first; budget.end = snapshot.last;
+                budget.limited = markOnly ? nullptr : &truncated;
+                if (!scanSearchText(searchRequest,snapshot.text,snapshot.matches,failure,
+                    static_cast<size_t>(limits.searchResults)-matched,[&] { return progress.cancel.load(); },budget) &&
+                    !truncated) return false;
+                matched += snapshot.matches.size();
+                if (markOnly) continue;
+                const auto &text = snapshot.text;
+                const auto hash = std::hash<std::string>{}(text);
+                size_t scanned = 0,start = 0,line = 1,column = 1;
+                for (const auto &match : snapshot.matches) {
+                    if (progress.cancel) { failure = "已取消搜索。"; return false; }
+                    while (scanned < match.start) {
+                        const auto c = static_cast<unsigned char>(text[scanned++]);
+                        if (c == '\r' || (c == '\n' && (scanned == 1 || text[scanned-2] != '\r'))) {
+                            ++line; column = 1; start = scanned;
+                        } else if (c == '\n') start = scanned;
+                        else if (c == '\t') column += snapshot.tabWidth-(column-1)%snapshot.tabWidth;
+                        else if ((c&0xc0) != 0x80) ++column;
+                    }
+                    SearchHit hit{snapshot.id,static_cast<intptr_t>(match.start),static_cast<intptr_t>(match.end),
+                        snapshot.path,hash,line,column,snapshot.label,{},{}};
+                    searchSnippet(hit,text,start,match.start,match.end);
+                    bytes += sizeof(SearchHit)+snapshot.path.size()+snapshot.label.size()+hit.snippet.size();
+                    if (bytes > budget.memoryBytes) { failure = "搜索结果超过内存资源预算。"; return false; }
+                    hits.push_back(std::move(hit));
+                    progress.bytes = sourceBytes;
+                }
+                if (truncated) { failure.clear(); break; }
+            }
+            return true;
+        },error)) {
+        folderMacroError_ = error.empty() ? "已取消搜索。" : error; host_.findFeedback(folderMacroError_); return;
+    }
+    for (const auto &snapshot : snapshots)
+        if (documentText(snapshot.id) != snapshot.text) { host_.findFeedback("搜索期间文档已变化，请重新搜索。"); return; }
     if (markOnly) {
+        for (const auto &snapshot : snapshots) {
+            auto s = [&](unsigned m,uintptr_t w = 0,intptr_t l = 0) { return sendTo(snapshot.id,m,w,l); };
+            s(SCI_SETINDICATORCURRENT,8);
+            if (find_.purge) {
+                s(SCI_INDICATORCLEARRANGE,snapshot.first,snapshot.last-snapshot.first);
+                if (find_.markLine) {
+                    if (!find_.inSelection) s(SCI_MARKERDELETEALL,0);
+                    else for (intptr_t line = s(SCI_LINEFROMPOSITION,snapshot.first),
+                        end = s(SCI_LINEFROMPOSITION,snapshot.last > snapshot.first ? snapshot.last-1 : snapshot.first);
+                        line <= end;++line) s(SCI_MARKERDELETE,line,0);
+                }
+            }
+            for (const auto &match : snapshot.matches) {
+                s(SCI_INDICATORFILLRANGE,match.start,match.end-match.start);
+                if (find_.markLine) for (intptr_t line = s(SCI_LINEFROMPOSITION,match.start),
+                    end = s(SCI_LINEFROMPOSITION,match.end > match.start ? match.end-1 : match.start);
+                    line <= end;++line) s(SCI_MARKERADD,line,0);
+            }
+        }
         host_.findFeedback("已标记所有非空匹配。");
         return;
     }
-    showSearchResults(report.str() + (truncated ? "\n结果已达 10000 条上限。\n" : ""), std::move(hits));
+    if (!currentOnly && !find_.inSelection && !truncated) {
+        if (!host_.appendSpecialSearchResults(find_,hits,limits.searchResults,error)) {
+            folderMacroError_ = error; host_.findFeedback(error); return;
+        }
+    }
+    for (const auto &hit : hits) report << hit.label << ":" << hit.line << ":" << hit.column << "  " << hit.snippet << "\n";
+    showSearchResults(report.str() + (truncated ? "\n搜索结果超过当前条数预算 "+std::to_string(limits.searchResults)+"，请提高预算后重试。\n" : ""), std::move(hits));
 }
 
 void App::showSearchResults(const std::string &report, std::vector<SearchHit> hits) {
+    if (playingMacro_ || folderMacro_ || macroSearchDispatch_) {
+        host_.presentSearchResults(report,hits,false);
+        searchHits_ = std::move(hits); searchHitIndex_ = -1;
+        return;
+    }
     stopMacro();
+    if (host_.presentSearchResults(report,hits,false)) {
+        searchHits_ = std::move(hits); searchHitIndex_ = -1; return;
+    }
     onCommand(CmdNew);
     active()->transient = true;
     const auto text = report + "\n结果数：" + std::to_string(hits.size()) + "\n";
@@ -239,12 +581,47 @@ void App::showSearchResults(const std::string &report, std::vector<SearchHit> hi
 void App::transformLines(Command command) {
     if (!active() || active()->transient || send(SCI_GETREADONLY))
         return;
-    const auto begin = send(SCI_GETSELECTIONSTART), end = send(SCI_GETSELECTIONEND);
-    const bool currentLineOnly = begin == end && command == CmdToggleComment;
+    LineOrder order; bool descending;
+    const bool sorting = lineSortOrder(command,order,descending);
+    const bool rectangle = sorting && send(SCI_SELECTIONISRECTANGLE);
+    const auto rectangleMode = send(SCI_GETSELECTIONMODE);
+    const auto rectangleAnchor = send(SCI_GETRECTANGULARSELECTIONANCHOR),rectangleCaret = send(SCI_GETRECTANGULARSELECTIONCARET);
+    const auto rectangleAnchorColumn = send(SCI_GETCOLUMN,rectangleAnchor)+send(SCI_GETRECTANGULARSELECTIONANCHORVIRTUALSPACE);
+    const auto rectangleCaretColumn = send(SCI_GETCOLUMN,rectangleCaret)+send(SCI_GETRECTANGULARSELECTIONCARETVIRTUALSPACE);
+    if (sorting && !send(SCI_SELECTIONISRECTANGLE) && send(SCI_GETSELECTIONS) > 1) {
+        host_.alert("行排序不支持多个流式选区。"); return;
+    }
+    LineSortOptions options; options.locale = settings_.sortLocale; options.caseSensitive = settings_.sortCaseSensitive;
+    options.digitsAsNumbers = settings_.sortDigitsAsNumbers; options.ignoreDiacritics = settings_.sortIgnoreDiacritics;
+    options.ignoreSymbols = settings_.sortIgnoreSymbols;
+    options.tabWidth = send(SCI_GETTABWIDTH);
+    if (sorting && send(SCI_SELECTIONISRECTANGLE)) {
+        const auto a = send(SCI_GETRECTANGULARSELECTIONANCHOR),c = send(SCI_GETRECTANGULARSELECTIONCARET);
+        const auto ac = send(SCI_GETCOLUMN,a)+send(SCI_GETRECTANGULARSELECTIONANCHORVIRTUALSPACE);
+        const auto cc = send(SCI_GETCOLUMN,c)+send(SCI_GETRECTANGULARSELECTIONCARETVIRTUALSPACE);
+        options.fromColumn = std::min(ac,cc); options.toColumn = std::max(ac,cc);
+    }
+    auto begin = send(SCI_GETSELECTIONSTART), end = send(SCI_GETSELECTIONEND);
+    const bool backwards = send(SCI_GETANCHOR) > send(SCI_GETCURRENTPOS);
+    if (sorting && send(SCI_SELECTIONISRECTANGLE)) {
+        const auto a = send(SCI_GETRECTANGULARSELECTIONANCHOR),c = send(SCI_GETRECTANGULARSELECTIONCARET);
+        begin = std::min(a,c); end = std::max(a,c);
+    }
+    const auto selectTransformed = [&](intptr_t from,intptr_t to) {
+        if (begin == end || send(SCI_SELECTIONISRECTANGLE)) return;
+        if (send(SCI_GETSELECTIONS) == 1) send(SCI_SETSEL,backwards && sorting && order == LineOrder::Locale ? to : from,
+            backwards && sorting && order == LineOrder::Locale ? from : to);
+        else {
+            const auto main = send(SCI_GETMAINSELECTION);
+            send(SCI_SETSELECTIONNANCHOR,main,from); send(SCI_SETSELECTIONNCARET,main,to);
+            send(SCI_SETSELECTIONNANCHORVIRTUALSPACE,main,0); send(SCI_SETSELECTIONNCARETVIRTUALSPACE,main,0);
+        }
+    };
+    const bool currentLineOnly = (begin == end && command == CmdToggleComment) || rectangle;
     const auto first = begin == end && !currentLineOnly ? 0 : send(SCI_LINEFROMPOSITION, begin);
     auto last =
         begin == end && !currentLineOnly ? send(SCI_GETLINECOUNT) - 1 : send(SCI_LINEFROMPOSITION, end);
-    if (begin != end && last > first && send(SCI_POSITIONFROMLINE, last) == end)
+    if (!rectangle && begin != end && last > first && send(SCI_POSITIONFROMLINE, last) == end)
         --last;
     const auto from = send(SCI_POSITIONFROMLINE, first);
     const auto to =
@@ -271,140 +648,13 @@ void App::transformLines(Command command) {
     }
     if (lines.empty())
         return;
-    auto characters = [](const std::string &line) {
-        return std::count_if(line.begin(), line.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
-    };
-    auto folded = [](std::string line) {
-        for (char &c : line)
-            if (c >= 'A' && c <= 'Z')
-                c += 'a' - 'A';
-        return line;
-    };
-    if (command == CmdSpacesToTabs || command == CmdIndentToTabs) {
-        const auto width = std::max<intptr_t>(1, send(SCI_GETTABWIDTH));
-        for (auto &line : lines) {
-            std::string converted;
-            intptr_t col = 0;
-            bool indent = true;
-            for (size_t i = 0; i < line.size();) {
-                if (line[i] == ' ' && (command == CmdSpacesToTabs || indent)) {
-                    size_t end = i;
-                    while (end < line.size() && line[end] == ' ')
-                        ++end;
-                    while (i < end) {
-                        const auto stop = width - col % width;
-                        if (stop > 1 && end - i >= static_cast<size_t>(stop)) {
-                            converted += '\t';
-                            i += static_cast<size_t>(stop);
-                            col += stop;
-                        } else {
-                            converted += ' ';
-                            ++i;
-                            ++col;
-                        }
-                    }
-                } else {
-                    unsigned char ch = line[i++];
-                    converted += static_cast<char>(ch);
-                    if (ch == '\t')
-                        col += width - col % width;
-                    else {
-                        if ((ch & 0xc0) != 0x80)
-                            ++col;
-                        if (ch != ' ')
-                            indent = false;
-                    }
-                }
-            }
-            line = std::move(converted);
-        }
-    } else if (command == CmdRemoveEmptyLines || command == CmdRemoveBlankLines) {
-        lines.erase(std::remove_if(lines.begin(), lines.end(),
-                                   [&](const auto &line) {
-                                       return command == CmdRemoveEmptyLines
-                                                  ? line.empty()
-                                                  : line.find_first_not_of(" \t") == std::string::npos;
-                                   }),
-                    lines.end());
-    } else if (command == CmdUniqueAdjacent)
-        lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
-    else if (command == CmdReverseLines)
-        std::reverse(lines.begin(), lines.end());
-    else if (command == CmdSortLengthAsc || command == CmdSortLengthDesc)
-        std::stable_sort(lines.begin(), lines.end(), [&](const auto &a, const auto &b) {
-            return command == CmdSortLengthAsc ? characters(a) < characters(b)
-                                               : characters(a) > characters(b);
-        });
-    else if (command == CmdSortIgnoreCaseAsc || command == CmdSortIgnoreCaseDesc)
-        std::stable_sort(lines.begin(), lines.end(), [&](const auto &a, const auto &b) {
-            return command == CmdSortIgnoreCaseAsc ? folded(a) < folded(b) : folded(a) > folded(b);
-        });
-    else if (command == CmdTrimLeading || command == CmdTrimBoth || command == CmdTrimAndJoin) {
-        for (auto &line : lines) {
-            const auto first = line.find_first_not_of(" \t");
-            line.erase(0, first == std::string::npos ? line.size() : first);
-            if (command == CmdTrimBoth || command == CmdTrimAndJoin) {
-                const auto last = line.find_last_not_of(" \t");
-                line.erase(last == std::string::npos ? 0 : last + 1);
-            }
-        }
-    } else if (command == CmdSortAsc)
-        std::stable_sort(lines.begin(), lines.end());
-    else if (command == CmdSortDesc)
-        std::stable_sort(lines.begin(), lines.end(), std::greater<std::string>());
-    else if (command == CmdUniqueLines) {
-        std::unordered_set<std::string> seen;
-        lines.erase(std::remove_if(lines.begin(), lines.end(),
-                                   [&](const auto &line) { return !seen.insert(line).second; }),
-                    lines.end());
-    } else if (command == CmdToggleComment) {
-        const auto lexer = active()->lexer;
-        const std::string prefix =
-            (lexer == "python" || lexer == "bash" || lexer == "ruby" || lexer == "perl" || lexer == "yaml" ||
-             lexer == "cmake" || lexer == "makefile")
-                ? "#"
-            : (lexer == "sql" || lexer == "lua")                          ? "--"
-            : (lexer == "cpp" || lexer == "rust" || lexer == "phpscript") ? "//"
-                                                                          : "";
-        if (prefix.empty()) {
-            host_.alert("当前语言未定义行注释符号。");
-            return;
-        }
-        bool uncomment = true;
-        for (const auto &line : lines) {
-            auto i = line.find_first_not_of(" \t");
-            if (i != std::string::npos && line.compare(i, prefix.size(), prefix) != 0)
-                uncomment = false;
-        }
-        for (auto &line : lines) {
-            auto i = line.find_first_not_of(" \t");
-            if (i == std::string::npos)
-                continue;
-            if (uncomment) {
-                line.erase(i, prefix.size());
-                if (i < line.size() && line[i] == ' ')
-                    line.erase(i, 1);
-            } else
-                line.insert(i, prefix + " ");
-        }
-    } else if (command == CmdTabsToSpaces) {
-        const auto width = std::max<intptr_t>(1, send(SCI_GETTABWIDTH));
-        for (auto &line : lines) {
-            std::string expanded;
-            intptr_t col = 0;
-            for (unsigned char ch : line) {
-                if (ch == '\t') {
-                    auto n = width - col % width;
-                    expanded.append(static_cast<size_t>(n), ' ');
-                    col += n;
-                } else {
-                    expanded += static_cast<char>(ch);
-                    if ((ch & 0xc0) != 0x80)
-                        ++col;
-                }
-            }
-            line = std::move(expanded);
-        }
+    std::string error;
+    std::vector<size_t> permutation;
+    if (sorting && order == LineOrder::Locale) {
+        try { sortTextLines(lines,order,descending,options,&permutation); }
+        catch (const std::exception &e) { host_.alert(e.what()); return; }
+    } else if (!transformTextLines(lines,command,static_cast<int>(send(SCI_GETTABWIDTH)),active()->lexer,error,options)) {
+        host_.alert(error); return;
     }
     if (command == CmdEolsToSpaces || command == CmdTrimAndJoin) {
         std::string joined;
@@ -418,8 +668,7 @@ void App::transformLines(Command command) {
             send(SCI_SETTARGETRANGE, from, to);
             send(SCI_REPLACETARGET, joined.size(), reinterpret_cast<intptr_t>(joined.data()));
             send(SCI_ENDUNDOACTION);
-            if (begin != end)
-                send(SCI_SETSEL, from, from + joined.size());
+            selectTransformed(from,from+joined.size());
         }
         return;
     }
@@ -430,10 +679,8 @@ void App::transformLines(Command command) {
         replacement += lines[i];
         if (i + 1 < lines.size() || finalEol)
             replacement +=
-                (command == CmdToggleComment || command == CmdTabsToSpaces || command == CmdTrimLeading ||
-                 command == CmdTrimBoth || command == CmdSpacesToTabs || command == CmdIndentToTabs)
-                    ? endings[i]
-                    : eol;
+                !permutation.empty() ? (endings[permutation[i]].empty() ? eol : endings[permutation[i]]) :
+                preservesLineEndings(command) ? endings[i] : eol;
     }
     if (replacement == source)
         return;
@@ -441,6 +688,16 @@ void App::transformLines(Command command) {
     send(SCI_SETTARGETRANGE, from, to);
     send(SCI_REPLACETARGET, replacement.size(), reinterpret_cast<intptr_t>(replacement.data()));
     send(SCI_ENDUNDOACTION);
-    if (begin != end)
-        send(SCI_SETSEL, from, from + replacement.size());
+    if (rectangle) {
+        const bool forward = rectangleAnchor <= rectangleCaret;
+        const auto firstLine = send(SCI_LINEFROMPOSITION,from);
+        const auto lastLine = firstLine+static_cast<intptr_t>(lines.size())-1;
+        const auto a = send(SCI_FINDCOLUMN,forward ? firstLine : lastLine,rectangleAnchorColumn);
+        const auto c = send(SCI_FINDCOLUMN,forward ? lastLine : firstLine,rectangleCaretColumn);
+        send(SCI_SETSELECTIONMODE,rectangleMode);
+        send(SCI_SETRECTANGULARSELECTIONANCHOR,a); send(SCI_SETRECTANGULARSELECTIONCARET,c);
+        send(SCI_SETRECTANGULARSELECTIONANCHORVIRTUALSPACE,std::max<intptr_t>(0,rectangleAnchorColumn-send(SCI_GETCOLUMN,a)));
+        send(SCI_SETRECTANGULARSELECTIONCARETVIRTUALSPACE,std::max<intptr_t>(0,rectangleCaretColumn-send(SCI_GETCOLUMN,c)));
+    }
+    selectTransformed(from,from+replacement.size());
 }

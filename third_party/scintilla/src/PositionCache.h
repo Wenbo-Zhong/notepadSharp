@@ -74,6 +74,7 @@ public:
 	int widthLine;
 	int lines;
 	XYPOSITION wrapIndent; // In pixels
+	bool hostContinuation = false;
 
 	LineLayout(Sci::Line lineNumber_, int maxLineLength_);
 	void Resize(int maxLineLength_);
@@ -113,8 +114,11 @@ struct ScreenLine : public IScreenLine {
 	int ctrlCharPadding;
 	XYPOSITION tabWidth;
 	int tabWidthMinimumPixels;
+	bool rightToLeft;
 
-	ScreenLine(const LineLayout *ll_, int subLine, const ViewStyle &vs, XYPOSITION width_, int tabWidthMinimumPixels_);
+	ScreenLine(const LineLayout *ll_, int subLine, const ViewStyle &vs, XYPOSITION width_, int tabWidthMinimumPixels_,
+		bool rightToLeft_ = false);
+	bool RightToLeft() const noexcept override { return rightToLeft; }
 	// Deleted so ScreenLine objects can not be copied.
 	ScreenLine(const ScreenLine &) = delete;
 	ScreenLine(ScreenLine &&) = delete;
@@ -205,6 +209,7 @@ public:
 	}
 	void Clear();
 	void SetDefaultRepresentations(int dbcsCodePage);
+	uint64_t Fingerprint() const;
 };
 
 struct TextSegment {

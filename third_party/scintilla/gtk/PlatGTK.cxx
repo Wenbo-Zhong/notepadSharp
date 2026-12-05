@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 
 #include <glib.h>
 #include <gmodule.h>
@@ -118,6 +119,118 @@ const FontHandle *PFont(const Font *f) noexcept {
 	return dynamic_cast<const FontHandle *>(f);
 }
 
+// Keep shaping, hit testing, selection and attributed drawing on one complete
+// screen line. Splitting RTL text into styled fragments loses its bidi runs.
+class ScreenLineLayout final : public IScreenLineLayout {
+	UniquePangoContext pcontext;
+	UniquePangoLayout layout;
+	std::string text;
+	XYPOSITION origin = 0;
+public:
+	ScreenLineLayout(UniquePangoContext context, const IScreenLine *screenLine,
+		const std::vector<ColourRGBA> *foreground = nullptr) :
+		pcontext(std::move(context)), layout(pango_layout_new(pcontext.get())), text(screenLine->Text()) {
+		if (text.size() > G_MAXINT)
+			throw std::length_error("Pango screen line is too long");
+		pango_context_set_base_dir(pcontext.get(), screenLine->RightToLeft() ? PANGO_DIRECTION_RTL : PANGO_DIRECTION_LTR);
+		// Representations are drawn by EditView; their shape only reserves space.
+		pango_cairo_context_set_shape_renderer(pcontext.get(),
+			[](cairo_t *, PangoAttrShape *, gboolean, gpointer) {}, nullptr, nullptr);
+		pango_layout_set_auto_dir(layout.get(), FALSE);
+		pango_layout_set_single_paragraph_mode(layout.get(), TRUE);
+		std::replace(text.begin(), text.end(), '\t', 'X');
+		LayoutSetText(layout.get(), text);
+		std::unique_ptr<PangoAttrList, decltype(&pango_attr_list_unref)> attributes(pango_attr_list_new(), pango_attr_list_unref);
+		auto insert = [&](PangoAttribute *attribute, size_t start, size_t end) {
+			attribute->start_index = static_cast<guint>(start);
+			attribute->end_index = static_cast<guint>(end);
+			pango_attr_list_insert(attributes.get(), attribute);
+		};
+		auto shape = [&](size_t start, size_t end, XYPOSITION width) {
+			const PangoRectangle ink{0, 0, 0, 0};
+			const PangoRectangle logical{0, 0, pango_units_from_double(width), 0};
+			insert(pango_attr_shape_new(&ink, &logical), start, end);
+		};
+		const auto source = screenLine->Text();
+		for (size_t position = 0; position < text.size();) {
+			const auto width = UTF8Classify(source.substr(position)) & UTF8MaskWidth;
+			const size_t end = std::min(text.size(), position + std::max(1, width));
+			const FontHandle *font = PFont(screenLine->FontOfPosition(position));
+			if (!font) throw std::runtime_error("Pango screen line: wrong font type");
+			insert(pango_attr_font_desc_new(font->fd.get()), position, end);
+			const auto representation = screenLine->RepresentationWidth(position);
+			if (representation > 0) shape(position, end, representation);
+			if (foreground) {
+				const auto colour = (*foreground)[position];
+				insert(pango_attr_foreground_new(colour.GetRed() * 257, colour.GetGreen() * 257,
+					colour.GetBlue() * 257), position, end);
+				insert(pango_attr_foreground_alpha_new(colour.GetAlpha() * 257), position, end);
+			}
+			position = end;
+		}
+		// Measure prefixes in logical order, including previous shaped tabs. The
+		// final layout alone uses the requested paragraph direction.
+		UniquePangoContext tabContext(pango_font_map_create_context(pango_context_get_font_map(pcontext.get())));
+		pango_context_set_base_dir(tabContext.get(), PANGO_DIRECTION_LTR);
+		pango_cairo_context_set_resolution(tabContext.get(), pango_cairo_context_get_resolution(pcontext.get()));
+		pango_cairo_context_set_font_options(tabContext.get(), pango_cairo_context_get_font_options(pcontext.get()));
+		pango_context_set_language(tabContext.get(), pango_context_get_language(pcontext.get()));
+		SetFractionalPositions(tabContext.get());
+		UniquePangoLayout prefix(pango_layout_new(tabContext.get()));
+		pango_layout_set_auto_dir(prefix.get(), FALSE);
+		pango_layout_set_single_paragraph_mode(prefix.get(), TRUE);
+		for (size_t position = 0; position < text.size(); ++position) {
+			if (source[position] != '\t' || screenLine->RepresentationWidth(position) > 0) continue;
+			LayoutSetText(prefix.get(), std::string_view(text).substr(0, position));
+			pango_layout_set_attributes(prefix.get(), attributes.get());
+			int width = 0;
+			pango_layout_get_size(prefix.get(), &width, nullptr);
+			const XYPOSITION x = pango_units_to_double(width);
+			shape(position, position + 1, screenLine->TabPositionAfter(x) - x);
+		}
+		pango_layout_set_attributes(layout.get(), attributes.get());
+		int width = 0;
+		pango_layout_get_size(layout.get(), &width, nullptr);
+		if (screenLine->RightToLeft())
+			origin = std::max<XYPOSITION>(0, screenLine->Width() - pango_units_to_double(width));
+	}
+	size_t PositionFromX(XYPOSITION x, bool charPosition) override {
+		int position = 0, trailing = 0;
+		pango_layout_line_x_to_index(pango_layout_get_line_readonly(layout.get(), 0),
+			pango_units_from_double(x - origin), &position, &trailing);
+		position = std::clamp(position, 0, static_cast<int>(text.size()));
+		if (!charPosition) {
+			while (trailing-- > 0 && static_cast<size_t>(position) < text.size()) {
+				const int width = UTF8Classify(std::string_view(text).substr(position)) & UTF8MaskWidth;
+				position += std::max(1, width);
+			}
+		}
+		return std::min<size_t>(position, text.size());
+	}
+	XYPOSITION XFromPosition(size_t position) override {
+		PangoRectangle strong{}, weak{};
+		pango_layout_get_cursor_pos(layout.get(), static_cast<int>(std::min(position, text.size())), &strong, &weak);
+		return origin + pango_units_to_double(strong.x);
+	}
+	std::vector<Interval> FindRangeIntervals(size_t start, size_t end) override {
+		if (start > end) std::swap(start, end);
+		int *ranges = nullptr, count = 0;
+		pango_layout_line_get_x_ranges(pango_layout_get_line_readonly(layout.get(), 0),
+			static_cast<int>(std::min(start, text.size())), static_cast<int>(std::min(end, text.size())), &ranges, &count);
+		std::unique_ptr<int, GFreeReleaser> owned(ranges);
+		std::vector<Interval> result;
+		for (int i = 0; i < count; ++i)
+			result.push_back({origin + pango_units_to_double(ranges[i * 2]),
+				origin + pango_units_to_double(ranges[i * 2 + 1])});
+		return result;
+	}
+	void Draw(cairo_t *context, Point baseline) {
+		cairo_move_to(context, baseline.x + origin,
+			baseline.y - pango_units_to_double(pango_layout_get_baseline(layout.get())));
+		pango_cairo_show_layout(context, layout.get());
+	}
+};
+
 }
 
 std::shared_ptr<Font> Font::Allocate(const FontParameters &fp) {
@@ -163,6 +276,7 @@ public:
 	void Init(WindowID wid) override;
 	void Init(SurfaceID sid, WindowID wid) override;
 	std::unique_ptr<Surface> AllocatePixMap(int width, int height) override;
+	std::unique_ptr<Surface> CreateMeasurementSurface(Technology technology) override;
 
 	void SetMode(SurfaceMode mode_) override;
 
@@ -189,6 +303,8 @@ public:
 	void Copy(PRectangle rc, Point from, Surface &surfaceSource) override;
 
 	std::unique_ptr<IScreenLineLayout> Layout(const IScreenLine *screenLine) override;
+	bool SupportsTextLayout() const noexcept override { return true; }
+	void DrawTextLayout(const IScreenLine *, const std::vector<ColourRGBA> &, Point) override;
 
 	void DrawTextBase(PRectangle rc, const Font *font_, XYPOSITION ybase, std::string_view text, ColourRGBA fore);
 	void DrawTextNoClip(PRectangle rc, const Font *font_, XYPOSITION ybase, std::string_view text, ColourRGBA fore, ColourRGBA back) override;
@@ -309,7 +425,7 @@ SurfaceImpl::SurfaceImpl(cairo_t *context_, int width, int height, SurfaceMode m
 			CAIRO_CONTENT_COLOR_ALPHA, width, height));
 		cairoOwned.reset(cairo_create(surf.get()));
 		context = cairoOwned.get();
-		pcontext.reset(gtk_widget_create_pango_context(PWidget(wid)));
+		pcontext.reset(wid ? gtk_widget_create_pango_context(PWidget(wid)) : pango_cairo_create_context(context));
 		PLATFORM_ASSERT(pcontext);
 		SetFractionalPositions(pcontext.get());
 		GetContextState();
@@ -367,9 +483,7 @@ void SurfaceImpl::GetContextState() noexcept {
 }
 
 UniquePangoContext SurfaceImpl::MeasuringContext() {
-	UniquePangoFontMap fmMeasure(pango_cairo_font_map_get_default());
-	PLATFORM_ASSERT(fmMeasure);
-	UniquePangoContext contextMeasure(pango_font_map_create_context(fmMeasure.release()));
+	UniquePangoContext contextMeasure(pango_font_map_create_context(pango_context_get_font_map(pcontext.get())));
 	PLATFORM_ASSERT(contextMeasure);
 	SetFractionalPositions(contextMeasure.get());
 
@@ -384,10 +498,11 @@ UniquePangoContext SurfaceImpl::MeasuringContext() {
 void SurfaceImpl::Init(WindowID wid) {
 	widSave = wid;
 	Release();
-	PLATFORM_ASSERT(wid);
 	// if we are only created from a window ID, we can't perform drawing
 	context = nullptr;
-	pcontext.reset(gtk_widget_create_pango_context(PWidget(wid)));
+	UniquePangoFontMap map;
+	if (!wid) map.reset(pango_cairo_font_map_new());
+	pcontext.reset(wid ? gtk_widget_create_pango_context(PWidget(wid)) : pango_font_map_create_context(map.get()));
 	PLATFORM_ASSERT(pcontext);
 	SetFractionalPositions(pcontext.get());
 	GetContextState();
@@ -400,10 +515,9 @@ void SurfaceImpl::Init(SurfaceID sid, WindowID wid) {
 	widSave = wid;
 	PLATFORM_ASSERT(sid);
 	Release();
-	PLATFORM_ASSERT(wid);
 	cairoOwned.reset(cairo_reference(static_cast<cairo_t *>(sid)));
 	context = cairoOwned.get();
-	pcontext.reset(gtk_widget_create_pango_context(PWidget(wid)));
+	pcontext.reset(wid ? gtk_widget_create_pango_context(PWidget(wid)) : pango_cairo_create_context(context));
 	SetFractionalPositions(pcontext.get());
 	// update the Pango context in case sid isn't the widget's surface
 	pango_cairo_update_context(context, pcontext.get());
@@ -416,6 +530,23 @@ void SurfaceImpl::Init(SurfaceID sid, WindowID wid) {
 std::unique_ptr<Surface> SurfaceImpl::AllocatePixMap(int width, int height) {
 	// widSave must be alive now so safe for creating a PangoContext
 	return std::make_unique<SurfaceImpl>(context, width, height, mode, widSave);
+}
+
+std::unique_ptr<Surface> SurfaceImpl::CreateMeasurementSurface(Technology) {
+	auto result = std::make_unique<SurfaceImpl>();
+	const auto sourceMap = PANGO_CAIRO_FONT_MAP(pango_context_get_font_map(pcontext.get()));
+	UniquePangoFontMap map(pango_cairo_font_map_new_for_font_type(pango_cairo_font_map_get_font_type(sourceMap)));
+	result->pcontext.reset(pango_font_map_create_context(map.get()));
+	SetFractionalPositions(result->pcontext.get());
+	pango_cairo_context_set_resolution(result->pcontext.get(), resolution);
+	pango_context_set_base_dir(result->pcontext.get(), direction);
+	pango_cairo_context_set_font_options(result->pcontext.get(), fontOptions);
+	pango_context_set_language(result->pcontext.get(), language);
+	result->GetContextState();
+	result->layout.reset(pango_layout_new(result->pcontext.get()));
+	result->inited = true;
+	result->SetMode(mode);
+	return result;
 }
 
 void SurfaceImpl::SetMode(SurfaceMode mode_) {
@@ -719,8 +850,14 @@ void SurfaceImpl::Copy(PRectangle rc, Point from, Surface &surfaceSource) {
 	}
 }
 
-std::unique_ptr<IScreenLineLayout> SurfaceImpl::Layout(const IScreenLine *) {
-	return {};
+std::unique_ptr<IScreenLineLayout> SurfaceImpl::Layout(const IScreenLine *screenLine) {
+	return std::make_unique<ScreenLineLayout>(MeasuringContext(), screenLine);
+}
+
+void SurfaceImpl::DrawTextLayout(const IScreenLine *screenLine, const std::vector<ColourRGBA> &foreground, Point baseline) {
+	if (!context) return;
+	ScreenLineLayout shaped(MeasuringContext(), screenLine, &foreground);
+	shaped.Draw(context, baseline);
 }
 
 std::string UTF8FromLatin1(std::string_view text) {

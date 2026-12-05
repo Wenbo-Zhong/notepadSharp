@@ -1,0 +1,5 @@
+#pragma once
+static constexpr const char *nsPrettierScript[] = {@NS_PRETTIER_CHUNKS@};
+static constexpr const char *nsBabelScript[] = {@NS_BABEL_CHUNKS@};
+static constexpr const char *nsFormatScript[] = {@NS_FORMAT_CHUNKS@};
+static constexpr const char *nsMathScript[] = {@NS_MATH_CHUNKS@};

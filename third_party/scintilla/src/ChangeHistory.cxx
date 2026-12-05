@@ -359,7 +359,7 @@ void ChangeHistory::DeleteRangeSavingHistory(Sci::Position position, Sci::Positi
 	changeLog.DeleteRangeSavingHistory(position, deleteLength);
 	changeLog.PushDeletionAt(position, { beforeSave ? changeSaved : changeModified, 1 });
 	if (changeLogReversions) {
-		if (isDetached) {
+		if (isDetached || projectedReversions) {
 			changeLogReversions->SaveHistoryForDelete(position, deleteLength);
 		}
 		changeLogReversions->DeleteRange(position, deleteLength);
@@ -376,12 +376,15 @@ void ChangeHistory::StartReversion() {
 }
 
 void ChangeHistory::EndReversion() noexcept {
+	if (projectedReversions)
+		return; // The host's earlier save point is outside this local undo buffer.
 	changeLogReversions.reset();
 	Check();
 }
 
 void ChangeHistory::SetSavePoint() {
 	changeLog.SetSavePoint();
+	projectedReversions = false;
 	EndReversion();
 }
 
@@ -391,7 +394,7 @@ void ChangeHistory::UndoDeleteStep(Sci::Position position, Sci::Position deleteL
 	changeLog.PopDeletion(position, deleteLength);
 	if (changeLogReversions) {
 		changeLogReversions->InsertSpace(position, deleteLength);
-		if (!isDetached) {
+		if (!isDetached && !projectedReversions) {
 			changeLogReversions->Insert(position, deleteLength, 1);
 		}
 	}
@@ -413,6 +416,22 @@ void ChangeHistory::EditionCreateHistory(Sci::Position start, Sci::Position leng
 		} else {
 			changeLog.PushDeletionAt(start, { historicEpoch, 1 });
 		}
+	}
+}
+
+void ChangeHistory::EditionCreateCurrent(Sci::Position start, Sci::Position length, int edition) {
+	if (edition == changeRevertedOriginal || edition == changeRevertedToChange) {
+		StartReversion();
+		projectedReversions = true;
+		if (length) {
+			changeLog.Insert(start, length, edition == changeRevertedToChange ? changeSaved : changeOriginal);
+			changeLogReversions->Insert(start, length, 1);
+		} else {
+			changeLogReversions->PushDeletionAt(start, { 1, 1 });
+		}
+	} else {
+		SetEpoch(edition);
+		EditionCreateHistory(start, length);
 	}
 }
 

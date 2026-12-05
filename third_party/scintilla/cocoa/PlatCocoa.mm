@@ -168,16 +168,18 @@ static CGFloat BlobGetWidth(void *refCon) {
 class ScreenLineLayout : public IScreenLineLayout {
 	CTLineRef line = NULL;
 	const std::string text;
+	XYPOSITION origin = 0;
 public:
-	ScreenLineLayout(const IScreenLine *screenLine);
+	ScreenLineLayout(const IScreenLine *screenLine, const std::vector<ColourRGBA> *foreground = nullptr);
 	~ScreenLineLayout();
+	void Draw(CGContextRef gc, Scintilla::Internal::Point baseline);
 	// IScreenLineLayout implementation
 	size_t PositionFromX(XYPOSITION xDistance, bool charPosition) override;
 	XYPOSITION XFromPosition(size_t caretPosition) override;
 	std::vector<Interval> FindRangeIntervals(size_t start, size_t end) override;
 };
 
-ScreenLineLayout::ScreenLineLayout(const IScreenLine *screenLine) : text(screenLine->Text()) {
+ScreenLineLayout::ScreenLineLayout(const IScreenLine *screenLine, const std::vector<ColourRGBA> *foreground) : text(screenLine->Text()) {
 	const UInt8 *puiBuffer = reinterpret_cast<const UInt8 *>(text.data());
 	std::string_view sv = text;
 
@@ -223,13 +225,33 @@ ScreenLineLayout::ScreenLineLayout(const IScreenLine *screenLine) : text(screenL
 		CFAttributedStringReplaceAttributedString(mas,
 							  CFRangeMake(CFAttributedStringGetLength(mas), 0),
 							  as);
+		const auto count = CFAttributedStringGetLength(as);
+		if (foreground) {
+			const ColourRGBA colour = repWidth > 0 ? ColourRGBA(0,0,0,0) : (*foreground)[bp];
+			CGColorRef cg = CGColorCreateGenericRGB(colour.GetRedComponent(),colour.GetGreenComponent(),
+				colour.GetBlueComponent(),colour.GetAlphaComponent());
+			CFAttributedStringSetAttribute(mas,CFRangeMake(CFAttributedStringGetLength(mas)-count,count),
+				kCTForegroundColorAttributeName,cg);
+			CFRelease(cg);
+		}
 		bp += byteCount;
 		sv.remove_prefix(byteCount);
 		CFRelease(as);
 	}
 
+	CTWritingDirection direction = screenLine->RightToLeft() ? kCTWritingDirectionRightToLeft : kCTWritingDirectionLeftToRight;
+	CTParagraphStyleSetting setting{kCTParagraphStyleSpecifierBaseWritingDirection,sizeof(direction),&direction};
+	CTParagraphStyleRef paragraph = CTParagraphStyleCreate(&setting,1);
+	CFAttributedStringSetAttribute(mas,CFRangeMake(0,CFAttributedStringGetLength(mas)),kCTParagraphStyleAttributeName,paragraph);
+	CFRelease(paragraph);
 	line = CTLineCreateWithAttributedString(mas);
+	if (screenLine->RightToLeft()) origin = std::max<XYPOSITION>(0,screenLine->Width()-CTLineGetTypographicBounds(line,nullptr,nullptr,nullptr));
 	CFRelease(mas);
+}
+void ScreenLineLayout::Draw(CGContextRef gc, Scintilla::Internal::Point baseline) {
+	CGContextSetTextMatrix(gc,CGAffineTransformMakeScale(1.0,-1.0));
+	CGContextSetTextPosition(gc,baseline.x+origin,baseline.y);
+	CTLineDraw(line,gc);
 }
 
 ScreenLineLayout::~ScreenLineLayout() {
@@ -240,7 +262,7 @@ size_t ScreenLineLayout::PositionFromX(XYPOSITION xDistance, bool charPosition) 
 	if (!line) {
 		return 0;
 	}
-	const CGPoint ptDistance = CGPointMake(xDistance, 0);
+	const CGPoint ptDistance = CGPointMake(xDistance-origin, 0);
 	const CFIndex offset = CTLineGetStringIndexForPosition(line, ptDistance);
 	if (offset == kCFNotFound) {
 		return 0;
@@ -257,7 +279,7 @@ XYPOSITION ScreenLineLayout::XFromPosition(size_t caretPosition) {
 	const CFIndex caretIndex = IndexFromPosition(text, caretPosition);
 
 	const CGFloat distance = CTLineGetOffsetForStringIndex(line, caretIndex, nullptr);
-	return distance;
+	return distance+origin;
 }
 
 void AddToIntervalVector(std::vector<Interval> &vi, XYPOSITION left, XYPOSITION right) {
@@ -303,7 +325,7 @@ std::vector<Interval> ScreenLineLayout::FindRangeIntervals(size_t start, size_t 
 			const XYPOSITION xPosition = positions[glyph].x;
 			const XYPOSITION width = advances[glyph].width;
 			if ((glyphIndex >= startIndex) && (glyphIndex < endIndex)) {
-				AddToIntervalVector(ret, xPosition, xPosition + width);
+				AddToIntervalVector(ret, xPosition+origin, xPosition+width+origin);
 			}
 		}
 	}
@@ -1170,6 +1192,10 @@ void SurfaceImpl::Copy(PRectangle rc, Scintilla::Internal::Point from, Surface &
 
 std::unique_ptr<IScreenLineLayout> SurfaceImpl::Layout(const IScreenLine *screenLine) {
 	return std::make_unique<ScreenLineLayout>(screenLine);
+}
+void SurfaceImpl::DrawTextLayout(const IScreenLine *screenLine, const std::vector<ColourRGBA> &foreground, Point baseline) {
+	ScreenLineLayout layout(screenLine,&foreground);
+	layout.Draw(gc,baseline);
 }
 
 //--------------------------------------------------------------------------------------------------

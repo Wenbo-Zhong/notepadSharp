@@ -107,6 +107,8 @@ public:
 	void Stadium(PRectangle rc, FillStroke fillStroke, Ends ends) override;
 	void Copy(PRectangle rc, Scintilla::Internal::Point from, Surface &surfaceSource) override;
 	std::unique_ptr<IScreenLineLayout> Layout(const IScreenLine *screenLine) override;
+	bool SupportsTextLayout() const noexcept override { return true; }
+	void DrawTextLayout(const IScreenLine *screenLine, const std::vector<ColourRGBA> &foreground, Point baseline) override;
 
 	void DrawTextNoClip(PRectangle rc, const Font *font_, XYPOSITION ybase, std::string_view text, ColourRGBA fore,
 			    ColourRGBA back) override;

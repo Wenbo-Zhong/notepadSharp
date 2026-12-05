@@ -222,6 +222,7 @@ std::string GetRestOfLine(LexAccessor &styler, Sci_Position start, bool allowSpa
 			if (ch == '/' && (chNext == '/' || chNext == '*'))
 				break;
 			if (allowSpace || (ch != ' ')) {
+				styler.CheckTokenAllocation(restOfLine.size()+1);
 				restOfLine += ch;
 			}
 			pos++;
@@ -1388,6 +1389,7 @@ void SCI_METHOD LexerCPP::Lex(Sci_PositionU startPos, Sci_Position length, int i
 							const char chTerminator = styler.SafeGetCharAt(termPos, '(');
 							if (chTerminator == '(')
 								break;
+							styler.CheckTokenAllocation(rawStringTerminator.size()+2);
 							rawStringTerminator += chTerminator;
 						}
 						rawStringTerminator += '\"';

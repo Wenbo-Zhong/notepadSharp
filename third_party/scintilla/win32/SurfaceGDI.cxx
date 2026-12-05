@@ -165,6 +165,7 @@ public:
 	void Init(WindowID wid) override;
 	void Init(SurfaceID sid, WindowID wid) override;
 	std::unique_ptr<Surface> AllocatePixMap(int width, int height) override;
+	std::unique_ptr<Surface> CreateMeasurementSurface(Technology technology) override;
 
 	void SetMode(SurfaceMode mode_) override;
 
@@ -302,6 +303,14 @@ std::unique_ptr<Surface> SurfaceGDI::AllocatePixMap(int width, int height) {
 
 void SurfaceGDI::SetMode(SurfaceMode mode_) {
 	mode = mode_;
+}
+
+std::unique_ptr<Surface> SurfaceGDI::CreateMeasurementSurface(Technology) {
+	auto result = std::make_unique<SurfaceGDI>();
+	result->Init(static_cast<WindowID>(nullptr));
+	result->logPixelsY = logPixelsY;
+	result->SetMode(mode);
+	return result;
 }
 
 void SurfaceGDI::PenColour(ColourRGBA fore, XYPOSITION widthStroke) noexcept {

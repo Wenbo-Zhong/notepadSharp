@@ -891,6 +891,14 @@ sptr_t ScintillaGTK::WndProc(Message iMessage, uptr_t wParam, sptr_t lParam) {
 	try {
 		switch (iMessage) {
 
+		case Message::SetBidirectional:
+			if (wParam <= static_cast<uptr_t>(Bidirectional::R2L)) {
+				bidirectional = static_cast<Bidirectional>(wParam);
+				DropGraphics();
+				InvalidateStyleRedraw();
+			}
+			return 0;
+
 		case Message::GrabFocus:
 			gtk_widget_grab_focus(PWidget(wMain));
 			break;
@@ -3199,7 +3207,7 @@ GType scintilla_get_type() {
 	try {
 
 		if (!scintilla_type) {
-			scintilla_type = g_type_from_name("ScintillaObject");
+			scintilla_type = g_type_from_name("NotepadSharpScintillaObject");
 			if (!scintilla_type) {
 				static GTypeInfo scintilla_info = {
 					(guint16) sizeof(ScintillaObjectClass),
@@ -3214,7 +3222,7 @@ GType scintilla_get_type() {
 					nullptr //(GTypeValueTable*)
 				};
 				scintilla_type = g_type_register_static(
-							 GTK_TYPE_CONTAINER, "ScintillaObject", &scintilla_info, (GTypeFlags) 0);
+							 GTK_TYPE_CONTAINER, "NotepadSharpScintillaObject", &scintilla_info, (GTypeFlags) 0);
 			}
 		}
 

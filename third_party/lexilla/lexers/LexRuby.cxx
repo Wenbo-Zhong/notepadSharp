@@ -648,6 +648,7 @@ bool sureThisIsHeredoc(Sci_Position iPrev, Accessor &styler, std::string &prevWo
                 styler.StyleIndexAt(firstWordEndPosn) != prevStyle) {
             break;
         }
+        styler.CheckTokenAllocation(prevWord.size()+1);
         prevWord.push_back(styler[firstWordEndPosn]);
         firstWordEndPosn += 1;
     }
@@ -1786,6 +1787,7 @@ std::string getPrevWord(Sci_Position pos, Accessor &styler, int word_state) {
     }
     std::string prevWord;
     for (; i <= pos; i++) {
+        styler.CheckTokenAllocation(prevWord.size()+1);
         prevWord.push_back(styler[i]);
     }
     return prevWord;
@@ -1929,6 +1931,7 @@ bool keywordDoStartsLoop(Sci_Position pos, Accessor &styler) {
             for (;
                     start_word >= lineStartPosn && styler.StyleIndexAt(start_word) == SCE_RB_WORD;
                     start_word--) {
+                styler.CheckTokenAllocation(prevWord.size()+1);
                 prevWord.push_back(styler[start_word]);
             }
             // Did we see our keyword?

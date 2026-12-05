@@ -7,6 +7,7 @@
 
 #ifndef EDITVIEW_H
 #define EDITVIEW_H
+#include "NotepadSharpExtensions.h"
 
 namespace Scintilla::Internal {
 
@@ -14,6 +15,8 @@ struct PrintParameters {
 	int magnification;
 	Scintilla::PrintOption colourMode;
 	Scintilla::Wrap wrapState;
+	Sci::Line lineOffset = 0;
+	bool firstLineContinuation = false;
 	PrintParameters() noexcept;
 };
 
@@ -52,6 +55,8 @@ class LineTabstops;
 class EditView {
 public:
 	PrintParameters printParameters;
+	std::vector<NSLineLayout> hostLayouts;
+	std::optional<NSLineLayout> hostFirstContext;
 	std::unique_ptr<LineTabstops> ldTabstops;
 	int tabWidthMinimumPixels;
 

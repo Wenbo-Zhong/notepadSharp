@@ -1,0 +1,1 @@
+{"root":"unitTest","leaves":["invisible_function1()","invisible_function2()","visible_function()"],"nodes":[{"name":"VisibleClass1","leaves":["__init__(self)"]},{"name":"VisibleClass2","leaves":["__init__(self)"]}]}

@@ -1,0 +1,250 @@
+{
+  "revision": "fd2f5c27839e943518b5a53325ffd5e95bb3e0d9",
+  "files": [
+    {
+      "name": "ada.xml",
+      "sha256": "b1f552e17f3f62e75d01059987123d2e386d3ffad63eb865991c72baf1cc06a3",
+      "size": 3556
+    },
+    {
+      "name": "asm.xml",
+      "sha256": "a305c52aba5936e9e500cd23f7c05e0b5316b413364e36c7816ce8c96fde7c54",
+      "size": 1320
+    },
+    {
+      "name": "autoit.xml",
+      "sha256": "542b1e13a20f80498a647294ac2a2e87d56c033af8df0c2afccfe6924a1e006c",
+      "size": 1808
+    },
+    {
+      "name": "baanc.xml",
+      "sha256": "271ce79a86f99ee8883c602a087aef2b06a18f8ecab5ef277c1eac776df2e422",
+      "size": 8331
+    },
+    {
+      "name": "bash.xml",
+      "sha256": "c57816733bd96979ce65e4bb8725f10d980362572b5d7c267c69fc656a3d3063",
+      "size": 2933
+    },
+    {
+      "name": "batch.xml",
+      "sha256": "6904220ca56cc05058cc1dfbb8f23cadde7b4930229726e058c58a20941adbca",
+      "size": 1896
+    },
+    {
+      "name": "c.xml",
+      "sha256": "f5dd1ebcbe83dad52f3f0b2bbee868a01c030f9302f23c317fa80f4edb2527f5",
+      "size": 4227
+    },
+    {
+      "name": "cobol-free.xml",
+      "sha256": "7581a631e3bdb686b85976b111d7d46425f5b95ecd0788e7a02e634abb237883",
+      "size": 1729
+    },
+    {
+      "name": "cobol.xml",
+      "sha256": "f650ac75182957eea5c1f5bed2d0f80d17c5a5fc5f6924c251ecf2ae88672585",
+      "size": 1342
+    },
+    {
+      "name": "cpp.xml",
+      "sha256": "29f679d92fd682a7622d9ecfc2a74b2d9cc2d49219f67d15e3e7e30f329624c5",
+      "size": 18212
+    },
+    {
+      "name": "cs.xml",
+      "sha256": "c804489fbb8820ac389ce7c1d8565ddf16d0142ea4d678e14b25248af7ff814d",
+      "size": 2231
+    },
+    {
+      "name": "css.xml",
+      "sha256": "25c19513c3646bffd7bb420459dd393680de017aabd4bb53de29e6dfcdef53ab",
+      "size": 674
+    },
+    {
+      "name": "d.xml",
+      "sha256": "6798930fc61e1fbc7ab263206ec720ab01529759f67c7d9fa4ce87411bfb244e",
+      "size": 18200
+    },
+    {
+      "name": "fortran.xml",
+      "sha256": "9a9ab1b7c4009a4a109d1d16e9899fc09431cc2b2ceaa602ea4daebdafa49b46",
+      "size": 1950
+    },
+    {
+      "name": "fortran77.xml",
+      "sha256": "cfe61221fae32924cb37547eb99afeb03d73245b75fc2b2ee8c85f597ccd960c",
+      "size": 1584
+    },
+    {
+      "name": "gdscript.xml",
+      "sha256": "1e75815c07a92b25fdcce067fa503b32303a196c2c0732abe21912a0a0ceeb77",
+      "size": 1037
+    },
+    {
+      "name": "haskell.xml",
+      "sha256": "77a08505a71041523c927425d9f7a33d6b8b208289d1fa8cce7aad47ac0f5ad9",
+      "size": 2425
+    },
+    {
+      "name": "hollywood.xml",
+      "sha256": "0f3ef18b3cf4218b6ab9500c49a99cbb722df109ea67bb08261f4dbaa2029adf",
+      "size": 933
+    },
+    {
+      "name": "ini.xml",
+      "sha256": "f2937d2ba17da1812aad7d1632ff2384be4d6d5c882a87998a1c5e5dedc087ac",
+      "size": 923
+    },
+    {
+      "name": "inno.xml",
+      "sha256": "b9c8c5be06d4eb41fcac0179fe03c061c2e5dfab20514cdc84cf59fc5989badc",
+      "size": 4301
+    },
+    {
+      "name": "java.xml",
+      "sha256": "fbb17503d6bf66bcc3d5097863af8b1212519c3d4b061b2a3644fd2428a57ced",
+      "size": 9100
+    },
+    {
+      "name": "javascript.js.xml",
+      "sha256": "c4606eaedd971a0e3598aeb179b49e643f76f4fbf7d8663335b58fb94bdfa681",
+      "size": 1735
+    },
+    {
+      "name": "krl.xml",
+      "sha256": "6691e9b909c6bb39acdd05f937752e6c1139e87ff32c0b4d138a756b923beaae",
+      "size": 2962
+    },
+    {
+      "name": "latex.xml",
+      "sha256": "83c1a3e1cfc505b842f201fc1459f914be414ad1d43b52048ecf7c097c01857e",
+      "size": 985
+    },
+    {
+      "name": "lua.xml",
+      "sha256": "aad05ac01dbe728e6fa731fcda0c9ee0c81f4242b016a397e76ec693644e550c",
+      "size": 4401
+    },
+    {
+      "name": "makefile.xml",
+      "sha256": "19188b4d953f0d8975cdd042918f2ce8c94fbc1fb4bd3d7e7350b4854357e8e9",
+      "size": 733
+    },
+    {
+      "name": "nim.xml",
+      "sha256": "ef8dc9245f9ccb72dd8a9af842c8c67acec7fbfa314068386ad62419538847f1",
+      "size": 1369
+    },
+    {
+      "name": "nppexec.xml",
+      "sha256": "579159f6e8297268cdbe0226de81b21fb92a282604c78315da80baca4f393703",
+      "size": 2078
+    },
+    {
+      "name": "nsis.xml",
+      "sha256": "c0cef119d214e31045446ad90c9a159d9b62416b6341b4b0746f2dc202eb7e22",
+      "size": 6980
+    },
+    {
+      "name": "overrideMap.xml",
+      "sha256": "e1e77e1b64e5761076b649017deacac292e44f39b735431471b1433a2cd03ce8",
+      "size": 6677
+    },
+    {
+      "name": "pascal.xml",
+      "sha256": "05843031cf912c16ea0d9a04a547e14a74c6237439d966fbfa6e33011e6116f7",
+      "size": 10948
+    },
+    {
+      "name": "perl.xml",
+      "sha256": "9eb21643ec6f9fcce65acc562a759650fa47b30280936009acaf99e9a2a376b1",
+      "size": 4698
+    },
+    {
+      "name": "php.xml",
+      "sha256": "cd9150b4f5d1ec74731eeabf2ac7cf98ce06d02517c3d142eecb083a45c604e4",
+      "size": 9884
+    },
+    {
+      "name": "powershell.xml",
+      "sha256": "fa7b46f515eb3fa45bc461b1f044d689d26066578245a22c2c71dc7777d4d38e",
+      "size": 1338
+    },
+    {
+      "name": "python.xml",
+      "sha256": "ab8a2a8471172c174b831dfda4c5c81be0d69b1fc508cda51bc86cb054f45229",
+      "size": 1108
+    },
+    {
+      "name": "raku.xml",
+      "sha256": "1fc4e6f33cf6d99bf646405f81c12cd5165cf5db7e896ba2624b60a99f48f212",
+      "size": 1389
+    },
+    {
+      "name": "ruby.xml",
+      "sha256": "101c8f5c517deeacfca5222c523e89e225355e909c978600597afd668cfdbd4c",
+      "size": 1047
+    },
+    {
+      "name": "rust.xml",
+      "sha256": "cb832ddb6e76c9e5eaececed5c41625c8f6e98a17b84dd31e8589c4c8d075868",
+      "size": 1803
+    },
+    {
+      "name": "sas.xml",
+      "sha256": "19af60499e70431af77f4270a0e37072e9edbce0c6365aa4c79efcae7dd4c96f",
+      "size": 2520
+    },
+    {
+      "name": "sinumerik.xml",
+      "sha256": "f6e348973b4e2e6af7881b5913c63c8961b8b03746d710b814120f09731e541e",
+      "size": 975
+    },
+    {
+      "name": "sql.xml",
+      "sha256": "8700aa8730b36ac90c85cb707655f6832f4bb91ef6d8e30b85125b80686abdb0",
+      "size": 5176
+    },
+    {
+      "name": "tex.xml",
+      "sha256": "b716f72a3066e2288f24de24c20df7ca70ed012b7328580f1c3a2185193ff4cc",
+      "size": 978
+    },
+    {
+      "name": "toml.xml",
+      "sha256": "d689eaec3b4149a7e589ee38e80fda4fbfa592594d7155aed80d3da415c60157",
+      "size": 917
+    },
+    {
+      "name": "typescript.xml",
+      "sha256": "a028289afde7f5a1c131bd56dfa9e68a7f90abefadb1531a9a79be4d632af6ac",
+      "size": 1132
+    },
+    {
+      "name": "universe_basic.xml",
+      "sha256": "4ccee6e4082a531c9488214cfe034c1ca8e7da91cd740cb1795d55b9a32d16a0",
+      "size": 1979
+    },
+    {
+      "name": "vb.xml",
+      "sha256": "28f56f6a0aca6be323a72988cc2134a346a675d5217dd8b09b65cc88fe2093ed",
+      "size": 2464
+    },
+    {
+      "name": "vhdl.xml",
+      "sha256": "e66ff75bd8e7b415ef5b63796f9c4c171568dd727060bc91568b4b84b626d5b5",
+      "size": 1585
+    },
+    {
+      "name": "xml.xml",
+      "sha256": "541202b7b3a023965ecbb7f5b6050319deb3143eedfe6e8d659136ba462cfe72",
+      "size": 2185
+    },
+    {
+      "name": "LICENSE",
+      "sha256": "2b94f58d89424af06d1a8e16775774757f1ecfb678203c3439af037a24f35dc6",
+      "size": 35500
+    }
+  ]
+}

@@ -173,8 +173,6 @@ struct Mode {
 } // namespace
 
 std::wstring prepareUnicodeRegex(const std::wstring &source) {
-    if (sizeof(wchar_t) != 2)
-        return source;
     std::wstring out;
     bool quoted = false;
     Mode mode;

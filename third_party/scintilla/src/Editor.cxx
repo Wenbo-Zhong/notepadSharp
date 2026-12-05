@@ -33,6 +33,7 @@
 #include "ScintillaTypes.h"
 #include "ScintillaMessages.h"
 #include "ScintillaStructures.h"
+#include "NotepadSharpExtensions.h"
 #include "ILoader.h"
 #include "ILexer.h"
 
@@ -66,6 +67,7 @@
 #include "EditModel.h"
 #include "MarginView.h"
 #include "EditView.h"
+#include "HostLayout.h"
 #include "Editor.h"
 #include "ElapsedPeriod.h"
 
@@ -2762,6 +2764,8 @@ constexpr Sci::Position MovePositionForDeletion(Sci::Position position, Sci::Pos
 }
 
 void Editor::NotifyModified(Document *, DocModification mh, void *) {
+	if (FlagSet(mh.modificationType, ModificationFlags::InsertText | ModificationFlags::DeleteText))
+		view.hostLayouts.clear();
 	ContainerNeedsUpdate(Update::Content);
 	if (paintState == PaintState::painting) {
 		CheckForChangeOutsidePaint(Range(mh.position, mh.position + mh.length));
@@ -4923,7 +4927,7 @@ void Editor::ButtonDownWithModifiers(Point pt, unsigned int curTime, KeyMod modi
 						// Switch to just the click position
 						SetSelection(newPos, newPos);
 					}
-					if (!sel.Range(selectionPart).Empty()) {
+					if (selectedTextDragDropEnabled && !sel.Range(selectionPart).Empty()) {
 						inDragDrop = DragDrop::initial;
 					}
 				}
@@ -4965,6 +4969,13 @@ void Editor::ButtonDownWithModifiers(Point pt, unsigned int curTime, KeyMod modi
 void Editor::RightButtonDownWithModifiers(Point pt, unsigned int, KeyMod modifiers) {
 	if (NotifyMarginRightClick(pt, modifiers))
 		return;
+	if (!rightClickKeepsSelection) {
+		const auto position = SPositionFromLocation(pt, false, false, UserVirtualSpace());
+		if (!sel.RangeMain().Contains(position)) {
+			SetEmptySelection(position);
+			ShowCaretAtCurrentPosition();
+		}
+	}
 }
 
 bool Editor::PositionIsHotspot(Sci::Position position) const noexcept {
@@ -5041,7 +5052,7 @@ void Editor::ButtonMoveWithModifiers(Point pt, unsigned int, KeyMod modifiers) {
 		AllowVirtualSpace(virtualSpaceOptions, sel.IsRectangular()));
 	movePos = MovePositionOutsideChar(movePos, sel.MainCaret() - movePos.Position());
 
-	if (inDragDrop == DragDrop::initial) {
+	if (selectedTextDragDropEnabled && inDragDrop == DragDrop::initial) {
 		if (DragThreshold(ptMouseLast, pt)) {
 			ChangeMouseCapture(false);
 			SetDragPosition(movePos);
@@ -5139,7 +5150,7 @@ void Editor::ButtonMoveWithModifiers(Point pt, unsigned int, KeyMod modifiers) {
 			}
 		}
 		// Display regular (drag) cursor over selection
-		if (PointInSelection(pt) && !SelectionEmpty()) {
+		if (selectedTextDragDropEnabled && PointInSelection(pt) && !SelectionEmpty()) {
 			DisplayCursor(Window::Cursor::arrow);
 			SetHoverIndicatorPosition(Sci::invalidPosition);
 		} else {
@@ -6269,7 +6280,64 @@ sptr_t Editor::BytesResult(Scintilla::sptr_t lParam, std::string_view sv) noexce
 }
 
 sptr_t Editor::WndProc(Message iMessage, uptr_t wParam, sptr_t lParam) {
+	if (static_cast<unsigned>(iMessage) == NS_SCI_SETDRAGDROPENABLED) {
+		selectedTextDragDropEnabled = wParam != 0;
+		return 0;
+	}
+	if (static_cast<unsigned>(iMessage) == NS_SCI_GETDRAGDROPENABLED)
+		return selectedTextDragDropEnabled;
+	if (static_cast<unsigned>(iMessage) == NS_SCI_SETRIGHTCLICKKEEPSSELECTION) {
+		rightClickKeepsSelection = wParam != 0;
+		return 0;
+	}
+	if (static_cast<unsigned>(iMessage) == NS_SCI_GETRIGHTCLICKKEEPSSELECTION)
+		return rightClickKeepsSelection;
 	//Platform::DebugPrintf("S start wnd proc %d %d %d\n",iMessage, wParam, lParam);
+	if (static_cast<unsigned>(iMessage) == NS_SCI_SETPRINTLINECONTEXT) {
+		view.printParameters.lineOffset = static_cast<Sci::Line>(wParam);
+		view.printParameters.firstLineContinuation = lParam != 0;
+		return 0;
+	}
+	if (static_cast<unsigned>(iMessage) == NS_SCI_TYPECHARACTER) {
+		if (lParam && wParam) InsertCharacter(std::string_view(reinterpret_cast<const char *>(lParam),wParam),
+			CharacterSource::DirectInput);
+		return 0;
+	}
+	if (static_cast<unsigned>(iMessage) == NS_SCI_SETMARGINTEXTS) {
+		if (lParam) pdoc->MarginSetTexts(*reinterpret_cast<const std::vector<std::string> *>(lParam));
+		return 0;
+	}
+	if (static_cast<unsigned>(iMessage) == NS_SCI_GETPRINTLINECONTEXT)
+		return wParam ? view.printParameters.firstLineContinuation : view.printParameters.lineOffset;
+	if (static_cast<unsigned>(iMessage) == NS_SCI_GETLAYOUTSTAMP ||
+		static_cast<unsigned>(iMessage) == NS_SCI_CAPTURELAYOUT) {
+		RefreshStyleData();
+		const int width = Wrapping() ? std::max(20,static_cast<int>(GetClientRectangle().Width())-vs.textStart-vs.rightMarginWidth)
+			: LineLayout::wrapWidthInfinite;
+		if (static_cast<unsigned>(iMessage) == NS_SCI_GETLAYOUTSTAMP) {
+			if (lParam) *reinterpret_cast<NSLayoutStamp *>(lParam) = {HostLayoutFingerprint(*this,vs,view,wParam),width,static_cast<int>(bidirectional)};
+		} else if (lParam) {
+			AutoSurface surface(this);
+			if (surface) *reinterpret_cast<NSNativeLayoutPtr *>(lParam) = CaptureHostLayout(*this,vs,view,*surface,width,wParam);
+		}
+		return 0;
+	}
+	if (static_cast<unsigned>(iMessage) == NS_SCI_SETLAYOUTPROJECTION) {
+		view.hostLayouts = lParam ? *reinterpret_cast<const std::vector<NSLineLayout> *>(lParam) : std::vector<NSLineLayout>{};
+		std::sort(view.hostLayouts.begin(),view.hostLayouts.end(),
+			[](const NSLineLayout &a,const NSLineLayout &b) { return a.line < b.line; });
+		view.hostFirstContext.reset();
+		if (!view.hostLayouts.empty() && view.hostLayouts.front().continuation) {
+			view.hostFirstContext = view.hostLayouts.front();
+			view.hostFirstContext->positions.clear();
+			view.hostFirstContext->starts.clear();
+		}
+		view.llc.Invalidate(LineLayout::ValidLevel::invalid);
+		NeedWrapping();
+		AutoSurface surface(this);
+		if (surface) for (const auto &layout : view.hostLayouts) WrapOneLine(surface,layout.line);
+		Redraw(); return 0;
+	}
 
 	// Optional macro recording hook
 	if (recordingMacro)
@@ -6385,6 +6453,7 @@ sptr_t Editor::WndProc(Message iMessage, uptr_t wParam, sptr_t lParam) {
 		return topLine;
 
 	case Message::SetFirstVisibleLine:
+		RefreshStyleData();
 		ScrollTo(LineFromUPtr(wParam));
 		break;
 
@@ -7217,6 +7286,10 @@ sptr_t Editor::WndProc(Message iMessage, uptr_t wParam, sptr_t lParam) {
 
 	case Message::SetWrapMode:
 		if (vs.SetWrapState(static_cast<Wrap>(wParam))) {
+			// Host positions describe the previous wrapping geometry. Let the
+			// native control measure the current mode until its host republishes.
+			view.hostLayouts.clear();
+			view.hostFirstContext.reset();
 			xOffset = 0;
 			ContainerNeedsUpdate(Update::HScroll);
 			InvalidateStyleRedraw();
@@ -8713,6 +8786,23 @@ sptr_t Editor::WndProc(Message iMessage, uptr_t wParam, sptr_t lParam) {
 		changeHistoryOption = static_cast<ChangeHistoryOption>(wParam);
 		pdoc->ChangeHistorySet(wParam & 1);
 		break;
+	case static_cast<Message>(NS_SCI_SETCHANGEHISTORYPROJECTION): {
+		const auto *projection = reinterpret_cast<const NSChangeHistoryProjection *>(lParam);
+		if (projection && !pdoc->CanUndo()) {
+			pdoc->ChangeHistorySet(false);
+			pdoc->ChangeHistorySet(FlagSet(changeHistoryOption, ChangeHistoryOption::Enabled));
+			for (size_t i = 0;i < projection->count;++i) {
+				const auto &span = projection->spans[i];
+				pdoc->ChangeHistoryCreate(span.begin,span.deletion ? 0 : span.end-span.begin,span.edition);
+			}
+			Redraw();
+		}
+		break;
+	}
+	case static_cast<Message>(NS_SCI_GETEDITIONAT):
+		return pdoc->EditionAt(PositionFromUPtr(wParam));
+	case static_cast<Message>(NS_SCI_GETEDITIONDELETESAT):
+		return pdoc->EditionDeletesAt(PositionFromUPtr(wParam));
 
 	case Message::GetChangeHistory:
 		return static_cast<sptr_t>(changeHistoryOption);

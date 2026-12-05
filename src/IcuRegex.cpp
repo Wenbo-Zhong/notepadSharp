@@ -1,81 +1,17 @@
 #include "IcuRegex.h"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
-#include <mach-o/dyld.h>
-#include <CoreFoundation/CoreFoundation.h>
-#else
-#include <unistd.h>
-#endif
+#include "IcuData.h"
+#include "SearchWord.h"
 #include <unicode/uregex.h>
 #include <unicode/ustring.h>
 #include <unicode/utext.h>
-#include <unicode/udata.h>
 #include <unicode/uchar.h>
-#include <cstddef>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <mutex>
 #include <stdexcept>
+#include <algorithm>
 
 namespace {
 void check(UErrorCode status) {
     if (U_FAILURE(status))
         throw std::runtime_error(u_errorName(status));
-}
-void initializeData() {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        // ICU requires aligned, process-lifetime data. It is embedded on Windows.
-        static std::vector<std::max_align_t> storage;
-        const void *data = nullptr;
-        size_t size = 0;
-#ifdef _WIN32
-        const auto module = GetModuleHandleW(nullptr);
-        const auto resource = FindResourceW(module, MAKEINTRESOURCEW(901), RT_RCDATA);
-        if (!resource)
-            throw std::runtime_error("Embedded ICU Unicode data is missing");
-        size = SizeofResource(module, resource);
-        data = LockResource(LoadResource(module, resource));
-#else
-        std::filesystem::path executable;
-#ifdef __APPLE__
-        uint32_t length = 0; _NSGetExecutablePath(nullptr, &length);
-        std::string path(length, '\0');
-        if (_NSGetExecutablePath(path.data(), &length)) throw std::runtime_error("Cannot locate ICU data");
-        executable = path.c_str();
-#else
-        std::vector<char> path(4096);
-        const auto length = readlink("/proc/self/exe", path.data(), path.size());
-        if (length < 0 || length == static_cast<ssize_t>(path.size())) throw std::runtime_error("Cannot locate ICU data");
-        executable = std::string(path.data(), length);
-#endif
-        std::filesystem::path dataDirectory = executable.parent_path();
-#ifdef __APPLE__
-        if (CFURLRef resources = CFBundleCopyResourcesDirectoryURL(CFBundleGetMainBundle())) {
-            UInt8 resourcePath[PATH_MAX]{};
-            if (CFURLGetFileSystemRepresentation(resources, true, resourcePath, sizeof(resourcePath)))
-                dataDirectory = reinterpret_cast<const char *>(resourcePath);
-            CFRelease(resources);
-        }
-#endif
-        std::ifstream stream(dataDirectory / "unicode" / "icudt78l.dat", std::ios::binary);
-        std::string bytes((std::istreambuf_iterator<char>(stream)), {});
-        size = bytes.size(); data = bytes.data();
-#endif
-        if (!data || size < 32)
-            throw std::runtime_error("ICU Unicode data is missing or invalid");
-        storage.resize((size + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
-        std::memcpy(storage.data(), data, size);
-        UErrorCode status = U_ZERO_ERROR;
-        udata_setCommonData(storage.data(), &status);
-        check(status);
-    });
 }
 std::u16string utf16(const std::string &text) {
     UErrorCode status = U_ZERO_ERROR;
@@ -91,12 +27,7 @@ std::u16string utf16(const std::string &text) {
     return result;
 }
 bool word(UChar32 cp) {
-    if (cp < 0)
-        return false;
-    const auto type = u_charType(cp);
-    return u_hasBinaryProperty(cp, UCHAR_ALPHABETIC) || u_hasBinaryProperty(cp, UCHAR_JOIN_CONTROL) ||
-           type == U_NON_SPACING_MARK || type == U_COMBINING_SPACING_MARK || type == U_ENCLOSING_MARK ||
-           type == U_DECIMAL_DIGIT_NUMBER || type == U_CONNECTOR_PUNCTUATION;
+    return searchIcuWord(cp);
 }
 } // namespace
 struct IcuRegex::Impl {
@@ -104,6 +35,7 @@ struct IcuRegex::Impl {
     std::string text;
     int64_t bound = -1;
     std::vector<std::pair<std::wstring, int>> names;
+    std::function<bool()> cancelled;
     ~Impl() {
         if (regex)
             uregex_close(regex);
@@ -111,7 +43,7 @@ struct IcuRegex::Impl {
 };
 IcuRegex::IcuRegex(const std::string &pattern, bool matchCase, bool dotAll)
     : impl_(std::make_unique<Impl>()) {
-    initializeData();
+    initializeIcuData();
     auto source = utf16(pattern);
     UErrorCode status = U_ZERO_ERROR;
     UParseError error{};
@@ -139,6 +71,21 @@ IcuRegex::IcuRegex(const std::string &pattern, bool matchCase, bool dotAll)
     }
 }
 IcuRegex::~IcuRegex() = default;
+void IcuRegex::setBudget(int timeMs,size_t memoryBytes,const std::function<bool()> &cancelled) {
+    impl_->cancelled = cancelled;
+    UErrorCode status = U_ZERO_ERROR;
+    uregex_setTimeLimit(impl_->regex,timeMs,&status);
+    uregex_setStackLimit(impl_->regex,static_cast<int32_t>(std::min<size_t>(memoryBytes,INT32_MAX)),&status);
+    uregex_setMatchCallback(impl_->regex,[](const void *context,int32_t) -> UBool {
+        const auto &callback = static_cast<const Impl *>(context)->cancelled;
+        return !callback || !callback();
+    },impl_.get(),&status);
+    uregex_setFindProgressCallback(impl_->regex,[](const void *context,int64_t) -> UBool {
+        const auto &callback = static_cast<const Impl *>(context)->cancelled;
+        return !callback || !callback();
+    },impl_.get(),&status);
+    check(status);
+}
 void IcuRegex::load(const std::string &text) {
     impl_->text = text;
     impl_->bound = -1;

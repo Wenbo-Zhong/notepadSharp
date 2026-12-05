@@ -1,0 +1,5 @@
+// Generated from unchanged pinned Notepad++ toolbar icons.
+@NS_TOOLBAR_DATA@
+static const std::map<std::string_view,std::string_view> toolbarAssets = {
+@NS_TOOLBAR_ENTRIES@
+};

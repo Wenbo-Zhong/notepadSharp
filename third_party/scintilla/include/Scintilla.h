@@ -391,6 +391,7 @@ typedef sptr_t (*SciFnDirectStatus)(sptr_t ptr, unsigned int iMessage, uptr_t wP
 #define INDIC_GRADIENT 20
 #define INDIC_GRADIENTCENTRE 21
 #define INDIC_POINT_TOP 22
+#define INDIC_EXPLORERLINK 23
 #define INDIC_CONTAINER 8
 #define INDIC_IME 32
 #define INDIC_IME_MAX 35

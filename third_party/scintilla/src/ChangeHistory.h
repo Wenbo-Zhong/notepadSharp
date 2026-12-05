@@ -86,6 +86,7 @@ class ChangeHistory {
 	ChangeLog changeLog;
 	std::unique_ptr<ChangeLog> changeLogReversions;
 	int historicEpoch = -1;
+	bool projectedReversions = false;
 
 public:
 	ChangeHistory(Sci::Position length=0);
@@ -106,6 +107,7 @@ public:
 	// Setting up history before this session
 	void SetEpoch(int epoch) noexcept;
 	void EditionCreateHistory(Sci::Position start, Sci::Position length);
+	void EditionCreateCurrent(Sci::Position start, Sci::Position length, int edition);
 
 	// Queries for drawing
 	[[nodiscard]] int EditionAt(Sci::Position pos) const noexcept;

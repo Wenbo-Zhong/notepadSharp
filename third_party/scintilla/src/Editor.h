@@ -207,6 +207,8 @@ protected:	// ScintillaBase subclass needs access to much of Editor
 
 	bool mouseDownCaptures;
 	bool mouseWheelCaptures;
+	bool rightClickKeepsSelection = false;
+	bool selectedTextDragDropEnabled = true;
 
 	int xCaretMargin;	///< Ensure this many pixels visible on both sides of caret
 	bool horizontalScrollBarVisible;

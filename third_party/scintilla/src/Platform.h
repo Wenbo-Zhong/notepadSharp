@@ -150,6 +150,7 @@ public:
 
 class IScreenLine {
 public:
+	virtual bool RightToLeft() const noexcept { return false; }
 	virtual std::string_view Text() const = 0;
 	virtual size_t Length() const = 0;
 	virtual size_t RepresentationCount() const = 0;
@@ -197,6 +198,13 @@ public:
 	virtual void Init(WindowID wid)=0;	// For measuring text
 	virtual void Init(SurfaceID sid, WindowID wid)=0;	// For drawing
 	virtual std::unique_ptr<Surface> AllocatePixMap(int width, int height)=0;
+	// Capture an independent measurement environment on the UI thread. The
+	// returned surface is used by one worker without retaining a native window.
+	virtual std::unique_ptr<Surface> CreateMeasurementSurface(Scintilla::Technology technology) {
+		auto result = Allocate(technology);
+		result->Init(static_cast<WindowID>(nullptr));
+		return result;
+	}
 
 	virtual void SetMode(SurfaceMode mode)=0;
 
@@ -232,6 +240,8 @@ public:
 	virtual void Copy(PRectangle rc, Point from, Surface &surfaceSource)=0;
 
 	virtual std::unique_ptr<IScreenLineLayout> Layout(const IScreenLine *screenLine) = 0;
+	virtual bool SupportsTextLayout() const noexcept { return false; }
+	virtual void DrawTextLayout(const IScreenLine *, const std::vector<ColourRGBA> &, Point) {}
 
 	virtual void DrawTextNoClip(PRectangle rc, const Font *font_, XYPOSITION ybase, std::string_view text, ColourRGBA fore, ColourRGBA back) = 0;
 	virtual void DrawTextClipped(PRectangle rc, const Font *font_, XYPOSITION ybase, std::string_view text, ColourRGBA fore, ColourRGBA back) = 0;

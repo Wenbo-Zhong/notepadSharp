@@ -2716,6 +2716,18 @@ void Document::MarginClearAll() {
 	Margins()->ClearAll();
 }
 
+void Document::MarginSetTexts(const std::vector<std::string> &texts) {
+	// Paged projections replace all labels together. Notify every attached view
+	// once, instead of invalidating native ruler windows for each source line.
+	LineAnnotation *margins = Margins();
+	margins->ClearAll();
+	const Sci::Line count = std::min<Sci::Line>(LinesTotal(), texts.size());
+	for (Sci::Line line = 0; line < count; ++line)
+		margins->SetText(line, texts[line].c_str());
+	NotifyModified(DocModification(ModificationFlags::ChangeMargin, 0,
+		0, 0, nullptr, -1));
+}
+
 StyledText Document::AnnotationStyledText(Sci::Line line) const noexcept {
 	const LineAnnotation *pla = Annotations();
 	return StyledText(pla->Length(line), pla->Text(line),

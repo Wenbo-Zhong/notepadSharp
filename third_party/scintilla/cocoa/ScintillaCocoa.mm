@@ -1665,6 +1665,10 @@ void ScintillaCocoa::SetPasteboardData(NSPasteboard *board, const SelectionText 
 	if (!cfsVal)
 		return;
 
+	// Native macOS text uses LF. wx's pasteboard reader maps each CR to LF,
+	// so publishing CRLF verbatim would introduce a second newline on paste.
+	NSString *text = [(__bridge NSString *)cfsVal stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+	text = [text stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
 	NSArray *pbTypes = selectedText.rectangular ?
 			   @[NSPasteboardTypeString, ScintillaRecPboardType] :
 			   @[NSPasteboardTypeString];
@@ -1672,10 +1676,10 @@ void ScintillaCocoa::SetPasteboardData(NSPasteboard *board, const SelectionText 
 
 	if (selectedText.rectangular) {
 		// This is specific to scintilla, allows us to drag rectangular selections around the document.
-		[board setString: (__bridge NSString *)cfsVal forType: ScintillaRecPboardType];
+		[board setString: text forType: ScintillaRecPboardType];
 	}
 
-	[board setString: (__bridge NSString *)cfsVal forType: NSPasteboardTypeString];
+	[board setString: text forType: NSPasteboardTypeString];
 
 	if (cfsVal)
 		CFRelease(cfsVal);
@@ -2773,5 +2777,4 @@ void ScintillaCocoa::HideFindIndicator() {
 	}
 #endif
 }
-
 

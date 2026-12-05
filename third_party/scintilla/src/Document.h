@@ -362,6 +362,7 @@ public:
 	Scintilla::LineEndType GetLineEndTypesAllowed() const noexcept { return cb.GetLineEndTypes(); }
 	bool SetLineEndTypesAllowed(Scintilla::LineEndType lineEndBitSet_);
 	Scintilla::LineEndType GetLineEndTypesActive() const noexcept { return cb.GetLineEndTypes(); }
+	void SetHostLineEndTypes(Scintilla::LineEndType types) { cb.SetLineEndTypes(types); }
 
 	int SCI_METHOD Version() const override {
 		return Scintilla::dvRelease4;
@@ -444,6 +445,9 @@ public:
 	void ChangeLastUndoActionText(size_t length, const char *text);
 
 	void ChangeHistorySet(bool set) { cb.ChangeHistorySet(set); }
+    void ChangeHistoryCreate(Sci::Position start,Sci::Position length,int edition) {
+        cb.ChangeHistoryCreate(start,length,edition);
+    }
 	[[nodiscard]] int EditionAt(Sci::Position pos) const noexcept { return cb.EditionAt(pos); }
 	[[nodiscard]] Sci::Position EditionEndRun(Sci::Position pos) const noexcept { return cb.EditionEndRun(pos); }
 	[[nodiscard]] unsigned int EditionDeletesAt(Sci::Position pos) const noexcept { return cb.EditionDeletesAt(pos); }
@@ -569,6 +573,7 @@ public:
 	void MarginSetStyles(Sci::Line line, const unsigned char *styles);
 	void MarginSetText(Sci::Line line, const char *text);
 	void MarginClearAll();
+	void MarginSetTexts(const std::vector<std::string> &texts);
 
 	StyledText AnnotationStyledText(Sci::Line line) const noexcept;
 	void AnnotationSetText(Sci::Line line, const char *text);

@@ -520,7 +520,8 @@ void EditView::LayoutLine(const EditModel &model, Surface *surface, const ViewSt
 		}
 
 		// Accumulate absolute positions from relative positions within segments and expand tabs
-		XYPOSITION xPosition = 0.0;
+		const XYPOSITION hostOrigin = line == 0 && hostFirstContext ? hostFirstContext->origin : 0;
+		XYPOSITION xPosition = hostOrigin;
 		size_t iByte = 0;
 		ll->positions[iByte++] = xPosition;
 		for (const TextSegment &ts : segments) {
@@ -549,15 +550,35 @@ void EditView::LayoutLine(const EditModel &model, Surface *surface, const ViewSt
 		if (lastSegItalics) {
 			ll->positions[numCharsInLine] += vstyle.lastSegItalicsOffset;
 		}
+		if (hostOrigin)
+			for (int p = 0;p <= numCharsInLine;++p) ll->positions[p] -= hostOrigin;
 		ll->numCharsInLine = numCharsInLine;
 		ll->numCharsBeforeEOL = numCharsBeforeEOL;
 		ll->validity = LineLayout::ValidLevel::positions;
+	}
+	ll->hostContinuation = line == 0 && hostFirstContext.has_value();
+	if (ll->hostContinuation)
+		ll->wrapIndent = hostFirstContext->indent;
+	const auto projected = std::lower_bound(hostLayouts.begin(),hostLayouts.end(),line,
+		[](const NSLineLayout &layout,Sci::Line wanted) { return layout.line < wanted; });
+	if (projected != hostLayouts.end() && projected->line == line &&
+		projected->positions.size() == static_cast<size_t>(ll->numCharsInLine+1) && !projected->starts.empty()) {
+		const auto &layout = *projected;
+		std::copy(layout.positions.begin(),layout.positions.end(),ll->positions.get());
+		ll->wrapIndent = layout.indent;
+		ll->hostContinuation = layout.continuation;
+		ll->lines = 0;
+		for (size_t row = 1;row < layout.starts.size();++row) ll->AddLineStart(layout.starts[row]);
+		++ll->lines;
+		ll->widthLine = width;
+		ll->validity = LineLayout::ValidLevel::lines;
+		return;
 	}
 	if ((ll->validity == LineLayout::ValidLevel::positions) || (ll->widthLine != width)) {
 		ll->widthLine = width;
 		if (width == LineLayout::wrapWidthInfinite) {
 			ll->lines = 1;
-		} else if (width > ll->positions[ll->numCharsInLine]) {
+		} else if (width-(ll->hostContinuation ? ll->wrapIndent : 0) > ll->positions[ll->numCharsInLine]) {
 			// Simple common case where line does not need wrapping.
 			ll->lines = 1;
 		} else {
@@ -593,6 +614,8 @@ void EditView::LayoutLine(const EditModel &model, Surface *surface, const ViewSt
 			// Check for wrapIndent minimum
 			if ((FlagSet(vstyle.wrap.visualFlags, WrapVisualFlag::Start)) && (ll->wrapIndent < vstyle.aveCharWidth))
 				ll->wrapIndent = vstyle.aveCharWidth; // Indent to show start visual
+			if (ll->hostContinuation)
+				ll->wrapIndent = hostFirstContext->indent;
 			ll->WrapLine(model.pdoc, posLineStart, vstyle.wrap.state, width);
 		}
 		ll->validity = LineLayout::ValidLevel::lines;
@@ -659,7 +682,7 @@ Point EditView::LocationFromPosition(Surface *surface, const EditModel &model, S
 			const int caretPosition = posInLine - ll->LineStart(subLine);
 
 			// Get the point from current position
-			const ScreenLine screenLine(ll.get(), subLine, vs, rcClient.right, tabWidthMinimumPixels);
+			const ScreenLine screenLine(ll.get(), subLine, vs, rcClient.right-vs.textStart, tabWidthMinimumPixels,model.BidirectionalR2L());
 			std::unique_ptr<IScreenLineLayout> slLayout = surface->Layout(&screenLine);
 			pt.x = slLayout->XFromPosition(caretPosition);
 
@@ -722,14 +745,14 @@ SelectionPosition EditView::SPositionFromLocation(Surface *surface, const EditMo
 		if (subLine < ll->lines) {
 			const Range rangeSubLine = ll->SubLineRange(subLine, LineLayout::Scope::visibleOnly);
 			const XYPOSITION subLineStart = ll->positions[rangeSubLine.start];
-			if (subLine > 0)	// Wrapped
+			if (subLine > 0 || ll->hostContinuation)
 				pt.x -= ll->wrapIndent;
 			Sci::Position positionInLine = 0;
 			if (model.BidirectionalEnabled()) {
 				// Fill the line bidi data
 				UpdateBidiData(model, vs, ll.get());
 
-				const ScreenLine screenLine(ll.get(), subLine, vs, rcClient.right, tabWidthMinimumPixels);
+				const ScreenLine screenLine(ll.get(), subLine, vs, rcClient.right-vs.textStart, tabWidthMinimumPixels,model.BidirectionalR2L());
 				std::unique_ptr<IScreenLineLayout> slLayout = surface->Layout(&screenLine);
 				positionInLine = slLayout->PositionFromX(pt.x, charPosition) +
 					rangeSubLine.start;
@@ -960,7 +983,10 @@ void EditView::DrawEOL(Surface *surface, const EditModel &model, const ViewStyle
 		const XYPOSITION spaceWidth = vsDraw.styles[ll->EndLineStyle()].spaceWidth;
 		virtualSpace = static_cast<XYPOSITION>(model.sel.VirtualSpaceFor(model.pdoc->LineEnd(line))) * spaceWidth;
 	}
-	const XYPOSITION xEol = ll->positions[lineEnd] - subLineStart;
+	const ScreenLine screenLine(ll,subLine,vsDraw,rcLine.right-xStart,tabWidthMinimumPixels,model.BidirectionalR2L());
+	auto bidiLayout = model.BidirectionalEnabled() ? surface->Layout(&screenLine) : nullptr;
+	const XYPOSITION xEol = bidiLayout ? bidiLayout->XFromPosition(lineEnd-ll->LineStart(subLine)) :
+		ll->positions[lineEnd] - subLineStart;
 
 	// Fill the virtual space and show selections within it
 	if (virtualSpace > 0.0f) {
@@ -1032,6 +1058,14 @@ void EditView::DrawEOL(Surface *surface, const EditModel &model, const ViewStyle
 
 			rcSegment.left = xStart + ll->positions[eolPos] - subLineStart + virtualSpace;
 			rcSegment.right = xStart + ll->positions[eolPos + widthBytes] - subLineStart + virtualSpace;
+			if (bidiLayout) {
+				const auto intervals = bidiLayout->FindRangeIntervals(eolPos-ll->LineStart(subLine),
+					eolPos+widthBytes-ll->LineStart(subLine));
+				if (!intervals.empty()) {
+					rcSegment.left = intervals.front().left+xStart;
+					rcSegment.right = intervals.front().right+xStart;
+				}
+			}
 			blobsWidth += rcSegment.Width();
 			const ColourRGBA textBack = TextBackground(model, vsDraw, ll, background, eolInSelection, false, styleMain, eolPos);
 			if (eolInSelection && (line < model.pdoc->LinesTotal() - 1)) {
@@ -1065,6 +1099,10 @@ void EditView::DrawEOL(Surface *surface, const EditModel &model, const ViewStyle
 	// Draw the eol-is-selected rectangle
 	rcSegment.left = xEol + xStart + virtualSpace + blobsWidth;
 	rcSegment.right = rcSegment.left + vsDraw.aveCharWidth;
+	if (model.BidirectionalR2L()) {
+		rcSegment.right = xEol+xStart-virtualSpace;
+		rcSegment.left = rcSegment.right-vsDraw.aveCharWidth;
+	}
 
 	if (eolInSelection && (line < model.pdoc->LinesTotal() - 1) && (vsDraw.selection.layer == Layer::Base)) {
 		surface->FillRectangleAligned(rcSegment, Fill(selectionBack.Opaque()));
@@ -1090,7 +1128,7 @@ void EditView::DrawEOL(Surface *surface, const EditModel &model, const ViewStyle
 
 	const bool drawEOLAnnotationStyledText = (vsDraw.eolAnnotationVisible != EOLAnnotationVisible::Hidden) && model.pdoc->EOLAnnotationStyledText(line).text;
 	const bool fillRemainder = (!lastSubLine || (!model.GetFoldDisplayText(line) && !drawEOLAnnotationStyledText));
-	if (fillRemainder) {
+	if (fillRemainder && !bidiLayout) {
 		// Fill the remainder of the line
 		FillLineRemainder(surface, model, vsDraw, ll, line, rcSegment, subLine);
 	}
@@ -1479,7 +1517,7 @@ void DrawBlockCaret(Surface *surface, const EditModel &model, const ViewStyle &v
 	rcCaret.right = ll->positions[offsetFirstChar + numCharsToDraw] - ll->positions[lineStart] + xStart;
 
 	// Adjust caret position to take into account any word wrapping symbols.
-	if ((ll->wrapIndent != 0) && (lineStart != 0)) {
+	if ((ll->wrapIndent != 0) && (lineStart != 0 || ll->hostContinuation)) {
 		const XYPOSITION wordWrapCharWidth = ll->wrapIndent;
 		rcCaret.left += wordWrapCharWidth;
 		rcCaret.right += wordWrapCharWidth;
@@ -1523,7 +1561,7 @@ void EditView::DrawCarets(Surface *surface, const EditModel &model, const ViewSt
 			XYPOSITION xposCaret = ll->positions[offset] + virtualOffset - ll->positions[ll->LineStart(subLine)];
 			if (model.BidirectionalEnabled() && (posCaret.VirtualSpace() == 0)) {
 				// Get caret point
-				const ScreenLine screenLine(ll, subLine, vsDraw, rcLine.right, tabWidthMinimumPixels);
+				const ScreenLine screenLine(ll, subLine, vsDraw, rcLine.right-xStart, tabWidthMinimumPixels,model.BidirectionalR2L());
 
 				const int caretPosition = offset - ll->LineStart(subLine);
 
@@ -1535,7 +1573,7 @@ void EditView::DrawCarets(Surface *surface, const EditModel &model, const ViewSt
 			}
 			if (ll->wrapIndent != 0) {
 				const Sci::Position lineStart = ll->LineStart(subLine);
-				if (lineStart != 0)	// Wrapped
+				if (lineStart != 0 || ll->hostContinuation)
 					xposCaret += ll->wrapIndent;
 			}
 			const bool caretBlinkState = (model.caret.active && model.caret.on) || (!additionalCaretsBlink && !mainCaret);
@@ -1659,14 +1697,17 @@ void DrawBackground(Surface *surface, const EditModel &model, const ViewStyle &v
 	ColourOptional background) {
 
 	const bool selBackDrawn = vsDraw.SelectionBackgroundDrawn();
-	bool inIndentation = subLine == 0;	// Do not handle indentation except on first subline.
+	bool inIndentation = subLine == 0 && !ll->hostContinuation;
 	const XYPOSITION subLineStart = ll->positions[lineRange.start];
 	const XYPOSITION horizontalOffset = xStart - subLineStart;
 	// Does not take margin into account but not significant
-	const XYPOSITION xStartVisible = subLineStart - xStart;
+	const XYPOSITION xStartVisible = model.BidirectionalEnabled() ? 0 : subLineStart - xStart;
 
 	const BreakFinder::BreakFor breakFor = selBackDrawn ? BreakFinder::BreakFor::Selection : BreakFinder::BreakFor::Text;
 	BreakFinder bfBack(ll, &model.sel, lineRange, posLineStart, xStartVisible, breakFor, model.pdoc, model.reprs.get(), &vsDraw);
+	const ScreenLine screenLine(ll,subLine,vsDraw,rcLine.right-xStart,0,model.BidirectionalR2L());
+	auto bidiLayout = model.BidirectionalEnabled() ? surface->Layout(&screenLine) : nullptr;
+	if (bidiLayout) FillLineRemainder(surface,model,vsDraw,ll,model.pdoc->SciLineFromPosition(posLineStart),rcLine,subLine);
 
 	const bool drawWhitespaceBackground = vsDraw.WhitespaceBackgroundDrawn() && !background;
 
@@ -1676,6 +1717,16 @@ void DrawBackground(Surface *surface, const EditModel &model, const ViewStyle &v
 		const TextSegment ts = bfBack.Next();
 		const Sci::Position i = ts.end() - 1;
 		const Sci::Position iDoc = i + posLineStart;
+		if (bidiLayout) {
+			const InSelection selected = vsDraw.selection.visible ? model.sel.CharacterInSelection(iDoc) : InSelection::inNone;
+			const bool hotspot = model.hotspot.Valid() && model.hotspot.ContainsCharacter(iDoc);
+			const ColourRGBA back = TextBackground(model,vsDraw,ll,background,selected,hotspot,ll->styles[i],i);
+			for (const Interval &interval : bidiLayout->FindRangeIntervals(ts.start-lineRange.start,ts.end()-lineRange.start)) {
+				const auto rc = Intersection(rcLine,interval.Offset(xStart));
+				if (!rc.Empty()) surface->FillRectangleAligned(rc,Fill(back));
+			}
+			continue;
+		}
 
 		const Interval horizontal = ll->Span(ts.start, ts.end()).Offset(horizontalOffset);
 		// Only try to draw if really visible - enhances performance by not calling environment to
@@ -1730,7 +1781,7 @@ void DrawEdgeLine(Surface *surface, const ViewStyle &vsDraw, const LineLayout *l
 		PRectangle rcSegment = rcLine;
 		const int edgeX = static_cast<int>(vsDraw.theEdge.column * vsDraw.spaceWidth);
 		rcSegment.left = static_cast<XYPOSITION>(edgeX + xStart);
-		if ((ll->wrapIndent != 0) && (lineRange.start != 0))
+		if ((ll->wrapIndent != 0) && (lineRange.start != 0 || ll->hostContinuation))
 			rcSegment.left -= ll->wrapIndent;
 		rcSegment.right = rcSegment.left + 1;
 		surface->FillRectangleAligned(rcSegment, Fill(vsDraw.theEdge.colour));
@@ -1740,7 +1791,7 @@ void DrawEdgeLine(Surface *surface, const ViewStyle &vsDraw, const LineLayout *l
 				PRectangle rcSegment = rcLine;
 				const int edgeX = static_cast<int>(vsDraw.theMultiEdge[edge].column * vsDraw.spaceWidth);
 				rcSegment.left = static_cast<XYPOSITION>(edgeX + xStart);
-				if ((ll->wrapIndent != 0) && (lineRange.start != 0))
+				if ((ll->wrapIndent != 0) && (lineRange.start != 0 || ll->hostContinuation))
 					rcSegment.left -= ll->wrapIndent;
 				rcSegment.right = rcSegment.left + 1;
 				surface->FillRectangleAligned(rcSegment, Fill(vsDraw.theMultiEdge[edge].colour));
@@ -1791,7 +1842,7 @@ void DrawTranslucentSelection(Surface *surface, const EditModel &model, const Vi
 				if (model.BidirectionalEnabled()) {
 					const SelectionSegment portionInSubLine = portionInLine.Subtract(lineRange.start);
 
-					const ScreenLine screenLine(ll, subLine, vsDraw, rcLine.right, tabWidthMinimumPixels);
+					const ScreenLine screenLine(ll, subLine, vsDraw, rcLine.right-xStart, tabWidthMinimumPixels,model.BidirectionalR2L());
 					std::unique_ptr<IScreenLineLayout> slLayout = surface->Layout(&screenLine);
 
 					if (slLayout) {
@@ -1815,7 +1866,7 @@ void DrawTranslucentSelection(Surface *surface, const EditModel &model, const Vi
 						.Offset(horizontalOffset);
 					intervalSegment.left += intervalVirtual.left;
 					intervalSegment.right += intervalVirtual.right;
-					if ((ll->wrapIndent != 0) && (lineRange.start != 0)) {
+					if ((ll->wrapIndent != 0) && (lineRange.start != 0 || ll->hostContinuation)) {
 						if ((portionInLine.start.Position() == lineRange.start) &&
 							model.sel.Range(r).ContainsCharacter(portion.start.Position() - 1))
 							intervalSegment.left -= static_cast<int>(ll->wrapIndent); // indentation added to xStart was truncated to int, so we do the same here
@@ -1929,7 +1980,7 @@ void DrawTabArrow(Surface *surface, PRectangle rcTab, int ymid,
 
 void DrawIndicator(int indicNum, Sci::Position startPos, Sci::Position endPos, Surface *surface, const ViewStyle &vsDraw,
 	const LineLayout *ll, int xStart, PRectangle rcLine, Sci::Position secondCharacter, int subLine, Indicator::State state,
-	int value, bool bidiEnabled, int tabWidthMinimumPixels) {
+	int value, bool bidiEnabled, int tabWidthMinimumPixels, bool rightToLeft) {
 
 	const XYPOSITION subLineStart = ll->positions[ll->LineStart(subLine)];
 	const XYPOSITION horizontalOffset = xStart - subLineStart;
@@ -1942,7 +1993,7 @@ void DrawIndicator(int indicNum, Sci::Position startPos, Sci::Position endPos, S
 		std::max(rcLine.top + vsDraw.maxAscent + 3, rcLine.bottom));
 
 	if (bidiEnabled) {
-		ScreenLine screenLine(ll, subLine, vsDraw, rcLine.right - xStart, tabWidthMinimumPixels);
+		ScreenLine screenLine(ll, subLine, vsDraw, rcLine.right - xStart, tabWidthMinimumPixels,rightToLeft);
 		const Range lineRange = ll->SubLineRange(subLine, LineLayout::Scope::visibleOnly);
 
 		std::unique_ptr<IScreenLineLayout> slLayout = surface->Layout(&screenLine);
@@ -1993,7 +2044,7 @@ void DrawIndicators(Surface *surface, const EditModel &model, const ViewStyle &v
 					const Sci::Position posSecond = model.pdoc->MovePositionOutsideChar(rangeRun.First() + 1, 1);
 					DrawIndicator(deco->Indicator(), startPos - posLineStart, endPos - posLineStart,
 						surface, vsDraw, ll, xStart, rcLine, posSecond - posLineStart, subLine, state,
-						value, model.BidirectionalEnabled(), tabWidthMinimumPixels);
+						value, model.BidirectionalEnabled(), tabWidthMinimumPixels,model.BidirectionalR2L());
 				}
 				startPos = endPos;
 			}
@@ -2013,7 +2064,7 @@ void DrawIndicators(Surface *surface, const EditModel &model, const ViewStyle &v
 						const Sci::Position braceEnd = model.pdoc->MovePositionOutsideChar(model.braces[brace] + 1, 1) - posLineStart;
 						DrawIndicator(braceIndicator, braceOffset, braceEnd,
 							surface, vsDraw, ll, xStart, rcLine, braceEnd, subLine, Indicator::State::normal,
-							1, model.BidirectionalEnabled(), tabWidthMinimumPixels);
+							1, model.BidirectionalEnabled(), tabWidthMinimumPixels,model.BidirectionalR2L());
 					}
 				}
 			}
@@ -2035,7 +2086,7 @@ void DrawIndicators(Surface *surface, const EditModel &model, const ViewStyle &v
 					const Sci::Position posSecond = model.pdoc->MovePositionOutsideChar(rangeRun.First() + 1, 1);
 					DrawIndicator(indicator, startPos - posLineStart, endPos - posLineStart,
 						surface, vsDraw, ll, xStart, rcLine, posSecond - posLineStart, subLine, Indicator::State::normal,
-						1, model.BidirectionalEnabled(), tabWidthMinimumPixels);
+						1, model.BidirectionalEnabled(), tabWidthMinimumPixels,model.BidirectionalR2L());
 				}
 				startPos = endPos;
 			}
@@ -2051,7 +2102,7 @@ void DrawIndicators(Surface *surface, const EditModel &model, const ViewStyle &v
 						const int indicator = edition * 2 + indexHistory + 1;
 						DrawIndicator(indicator, startPos - posLineStart, posSecond - posLineStart,
 							surface, vsDraw, ll, xStart, rcLine, posSecond - posLineStart, subLine, Indicator::State::normal,
-							1, model.BidirectionalEnabled(), tabWidthMinimumPixels);
+							1, model.BidirectionalEnabled(), tabWidthMinimumPixels,model.BidirectionalR2L());
 					}
 				}
 				startPos = model.pdoc->EditionNextDelete(startPos);
@@ -2121,20 +2172,24 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 
 	const bool selBackDrawn = vsDraw.SelectionBackgroundDrawn();
 	const bool drawWhitespaceBackground = vsDraw.WhitespaceBackgroundDrawn() && !background;
-	bool inIndentation = subLine == 0;	// Do not handle indentation except on first subline.
+	bool inIndentation = subLine == 0 && !ll->hostContinuation;
 
 	const XYPOSITION subLineStart = ll->positions[lineRange.start];
 	const XYPOSITION horizontalOffset = xStart - subLineStart;
 	const XYPOSITION indentWidth = model.pdoc->IndentSize() * vsDraw.spaceWidth;
 
 	// Does not take margin into account but not significant
-	const XYPOSITION xStartVisible = subLineStart - xStart;
+	const XYPOSITION xStartVisible = model.BidirectionalEnabled() ? 0 : subLineStart - xStart;
 
 	// When lineHeight is odd, dotted indent guides are drawn offset by 1 on odd lines to join together.
 	const bool offsetGuide = (lineVisible & 1) && (vsDraw.lineHeight & 1);
 
 	// Same baseline used for all text
 	const XYPOSITION ybase = rcLine.top + vsDraw.maxAscent;
+	const ScreenLine screenLine(ll,subLine,vsDraw,rcLine.right-xStart,tabWidthMinimumPixels,model.BidirectionalR2L());
+	const bool drawLayout = model.BidirectionalEnabled() && surface->SupportsTextLayout();
+	auto bidiLayout = drawLayout ? surface->Layout(&screenLine) : nullptr;
+	std::vector<ColourRGBA> foreground(drawLayout ? screenLine.Length() : 0,ColourRGBA(0,0,0,0));
 
 	// Foreground drawing loop
 	const BreakFinder::BreakFor breakFor = (((phasesDraw == PhasesDraw::One) && selBackDrawn) || vsDraw.SelectionTextDrawn())
@@ -2147,7 +2202,16 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 		const Sci::Position i = ts.end() - 1;
 		const Sci::Position iDoc = i + posLineStart;
 
-		const Interval horizontal = ll->Span(ts.start, ts.end()).Offset(horizontalOffset);
+		Interval horizontal = ll->Span(ts.start, ts.end()).Offset(horizontalOffset);
+		if (bidiLayout) {
+			const auto intervals = bidiLayout->FindRangeIntervals(ts.start-lineRange.start,ts.end()-lineRange.start);
+			if (intervals.empty()) continue;
+			horizontal = intervals.front().Offset(xStart);
+			for (const auto &interval : intervals) {
+				horizontal.left = std::min(horizontal.left,interval.left+xStart);
+				horizontal.right = std::max(horizontal.right,interval.right+xStart);
+			}
+		}
 		// Only try to draw if really visible - enhances performance by not calling environment to
 		// draw strings that are completely past the right side of the window.
 		if (rcLine.Intersects(horizontal)) {
@@ -2175,7 +2239,8 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 							hover =	rangeRun.ContainsCharacter(model.hoverIndicatorPos);
 						}
 						if (hover) {
-							if (indicator.sacHover.style == IndicatorStyle::TextFore) {
+							if (indicator.sacHover.style == IndicatorStyle::TextFore ||
+								indicator.sacHover.style == IndicatorStyle::ExplorerLink) {
 								textFore = indicator.sacHover.fore;
 							}
 						} else {
@@ -2254,7 +2319,9 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 				// Normal text display
 				if (vsDraw.styles[styleMain].visible) {
 					const std::string_view text(&ll->chars[ts.start], i - ts.start + 1);
-					if (phasesDraw != PhasesDraw::One) {
+					if (drawLayout) {
+						std::fill(foreground.begin()+ts.start-lineRange.start,foreground.begin()+ts.end()-lineRange.start,textFore);
+					} else if (phasesDraw != PhasesDraw::One) {
 						surface->DrawTextTransparent(rcSegment, textFont,
 							ybase, text, textFore);
 					} else {
@@ -2277,7 +2344,12 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 						if (ll->chars[cpos + ts.start] == ' ') {
 							if (vsDraw.viewWhitespace != WhiteSpace::Invisible) {
 								if (vsDraw.WhiteSpaceVisible(inIndentation)) {
-									const Interval intervalSpace = ll->SpanByte(cpos + ts.start).Offset(horizontalOffset);
+									Interval intervalSpace = ll->SpanByte(cpos + ts.start).Offset(horizontalOffset);
+									if (bidiLayout) {
+										const auto intervals = bidiLayout->FindRangeIntervals(cpos+ts.start-lineRange.start,
+											cpos+ts.start+1-lineRange.start);
+										if (!intervals.empty()) intervalSpace = intervals.front().Offset(xStart);
+									}
 									const XYPOSITION xmid = (intervalSpace.left + intervalSpace.right) / 2;
 									if ((phasesDraw == PhasesDraw::One) && drawWhitespaceBackground) {
 										textBack = vsDraw.ElementColourForced(Element::WhiteSpaceBack).Opaque();
@@ -2320,10 +2392,11 @@ void EditView::DrawForeground(Surface *surface, const EditModel &model, const Vi
 				}
 				surface->FillRectangleAligned(rcUL, colourUnderline);
 			}
-		} else if (horizontal.left > rcLine.right) {
+		} else if (!bidiLayout && horizontal.left > rcLine.right) {
 			break;
 		}
 	}
+	if (drawLayout) surface->DrawTextLayout(&screenLine,foreground,Point(xStart,ybase));
 }
 
 void EditView::DrawIndentGuidesOverEmpty(Surface *surface, const EditModel &model, const ViewStyle &vsDraw, const LineLayout *ll,
@@ -2402,7 +2475,7 @@ void EditView::DrawLine(Surface *surface, const EditModel &model, const ViewStyl
 	const Range lineRangeIncludingEnd = ll->SubLineRange(subLine, LineLayout::Scope::includeEnd);
 	const XYPOSITION subLineStart = ll->positions[lineRange.start];
 
-	if ((ll->wrapIndent != 0) && (subLine > 0)) {
+	if ((ll->wrapIndent != 0) && (subLine > 0 || ll->hostContinuation)) {
 		if (FlagSet(phase, DrawPhase::back)) {
 			DrawWrapIndentAndMarker(surface, vsDraw, ll, xStart, rcLine, background, customDrawWrapMarker, model.caret.active);
 		}
@@ -2817,9 +2890,10 @@ Sci::Position EditView::FormatRange(bool draw, CharacterRangeFull chrg, Rectangl
 		}
 
 		if (draw && lineNumberWidth &&
+			!(lineDoc == 0 && printParameters.firstLineContinuation) &&
 			(ypos + vsPrint.lineHeight <= rc.bottom) &&
 			(visibleLine >= 0)) {
-			const std::string number = std::to_string(lineDoc + 1) + lineNumberPrintSpace;
+			const std::string number = std::to_string(lineDoc + 1 + printParameters.lineOffset) + lineNumberPrintSpace;
 			PRectangle rcNumber = rcLine;
 			rcNumber.right = rcNumber.left + lineNumberWidth;
 			// Right justify

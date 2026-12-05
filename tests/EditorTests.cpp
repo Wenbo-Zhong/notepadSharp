@@ -4,21 +4,62 @@
 #include "Scintilla.h"
 #include "TextEncoding.h"
 #include "SearchOptions.h"
+#include "EditorBridge.h"
+#include "SearchDialog.h"
+#include "NotebookOrder.h"
+#include "EditorViews.h"
+#include "WorkspacePanel.h"
+#include "SettingsDialog.h"
+#include "FolderSearch.h"
+#include "AtomicFile.h"
+#include "SearchResultsPanel.h"
+#include "FolderSearchDialog.h"
+#include "ColumnDialog.h"
+#include "CodeIntelligence.h"
+#include "TextAlgorithms.h"
+#include "VersionHistory.h"
+#include "FileFollower.h"
+#include "HistoryDialog.h"
+#include "DocumentTools.h"
+#include "ToolsDialog.h"
+#include "MarkdownPreview.h"
+#include "Printing.h"
+#include "ExtensionsDialog.h"
+#include "ComparisonDialog.h"
+#include <chrono>
+#include <thread>
+#include <limits>
+#include <wx/wx.h>
+#include <wx/utils.h>
+#include <wx/stdpaths.h>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
+#endif
+#ifdef __APPLE__
+#include <CoreText/CoreText.h>
+#endif
 
 struct TestHost : Host {
-    std::vector<HWND> editors;
-    HWND parent = nullptr;
+    std::vector<EditorBridge *> editors;
+    wxFrame *parent = nullptr;
     App *observer = nullptr;
     int number = 3;
     bool reloadExternal = false, overwriteExternal = false;
     int reloadQuestions = 0, overwriteQuestions = 0;
+    bool keepAbsentSessionFiles = false;
+    int absentSessionQuestions = 0;
+    bool askKeepAbsentSessionFiles(const std::string &,bool) override {
+        ++absentSessionQuestions; return keepAbsentSessionFiles;
+    }
+    std::vector<int> visibleIDs;
+    std::vector<int> visibleDocumentIDs() const override { return visibleIDs; }
     bool askReloadExternal(const std::string &) override {
         ++reloadQuestions;
         return reloadExternal;
@@ -34,70 +75,69 @@ struct TestHost : Host {
     int current = 0;
     FindRequest request;
     SaveChoice choice = SaveChoice::Discard;
-    std::string openPath, savePath, configPath, lastAlert, folder;
+    SaveAllChoice allChoice = SaveAllChoice::Save;
+    int saveAllQuestions = 0,savePathQuestions = 0,quitRequests = 0;
+    std::string openPath, savePath, configPath, lastAlert, folder, encodingChoice, lastStatus, clipboard, lastCopy;
+    std::vector<PagedSession> paged, restoredPaged;
+    std::vector<PagedSession> pagedSessions(bool) override { return paged; }
+    bool capturePagedArchive(std::vector<PagedSession> &states,std::string &) override {
+        states = paged;
+        return std::all_of(states.begin(),states.end(),[](const PagedSession &s) { return s.archiveSource != nullptr; });
+    }
+    void restorePagedSessions(const std::vector<PagedSession> &states) override { restoredPaged = states; }
+    std::string clipboardText() override { return clipboard; }
+    std::string promptEncoding(const std::string &,bool) override { return encodingChoice; }
     ~TestHost() {
         observer = nullptr;
-        for (auto hwnd : editors)
-            if (hwnd)
-                DestroyWindow(hwnd);
-        if (parent)
-            DestroyWindow(parent);
+        delete parent;
     }
     intptr_t send(int doc, unsigned msg, uintptr_t w, intptr_t l) override {
-        return SendMessageW(editors.at(doc - 1), msg, w, l);
+        if (msg == SCI_COPYTEXT) lastCopy.assign(reinterpret_cast<const char *>(l),w);
+        return editors.at(doc - 1)->send(msg, w, l);
     }
     int createEditor() override {
         if (!parent) {
-            WNDCLASSW wc{};
-            wc.lpszClassName = L"NotepadSharpTestParent";
-            wc.hInstance = GetModuleHandleW(nullptr);
-            wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM w, LPARAM l) -> LRESULT {
-                if (msg == WM_NCCREATE)
-                    SetWindowLongPtrW(
-                        hwnd, GWLP_USERDATA,
-                        reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW *>(l)->lpCreateParams));
-                auto *self = reinterpret_cast<TestHost *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-                if (msg == WM_NOTIFY && self && self->observer) {
-                    const auto *notification = reinterpret_cast<SCNotification *>(l);
-                    for (size_t i = 0; i < self->editors.size(); ++i)
-                        if (self->editors[i] == notification->nmhdr.hwndFrom) {
-                            self->observer->onNotify(static_cast<int>(i + 1), notification);
-                            break;
-                        }
-                }
-                return DefWindowProcW(hwnd, msg, w, l);
-            };
-            RegisterClassW(&wc);
-            parent = CreateWindowExW(0, wc.lpszClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 800, 600, nullptr,
-                                     nullptr, wc.hInstance, this);
+            parent = new wxFrame(nullptr, wxID_ANY, "NotepadSharp behavior tests",wxDefaultPosition,wxSize(800,600));
+            parent->Show();
         }
-        editors.push_back(CreateWindowExW(0, L"Scintilla", L"", WS_CHILD, 0, 0, 800, 600, parent, nullptr,
-                                          GetModuleHandleW(nullptr), nullptr));
-        if (!editors.back())
-            throw std::runtime_error("Create Scintilla failed");
+        const int id = static_cast<int>(editors.size() + 1);
+        editors.push_back(new EditorBridge(parent, [this,id](const SCNotification &n) {
+            if (observer) observer->onNotify(id, &n);
+        }));
+        editors.back()->SetSize(parent->GetClientSize());
         return static_cast<int>(editors.size());
     }
     void destroyEditor(int doc) override {
-        DestroyWindow(editors.at(doc - 1));
+        delete editors.at(doc - 1);
         editors.at(doc - 1) = nullptr;
     }
-    void showEditor(int doc) override { current = doc; }
+    void showEditor(int doc) override {
+        current = doc;
+        for(size_t i=0;i<editors.size();++i) if(editors[i]) editors[i]->Show(static_cast<int>(i+1)==doc);
+        editors.at(doc-1)->SetFocus();
+    }
     void setWindowTitle(const std::string &) override {}
-    void setStatus(const std::string &) override {}
+    void setStatus(const std::string &value) override { lastStatus=value; }
     void setTabTitle(int, const std::string &) override {}
     std::string promptDirectory() override { return folder; }
     std::string promptOpenPath() override { return openPath; }
-    std::string promptSavePath(const std::string &) override { return savePath; }
+    std::string promptSavePath(const std::string &) override { ++savePathQuestions; return savePath; }
     SaveChoice askSave(const std::string &) override { return choice; }
+    SaveAllChoice askSaveAll(size_t) override { ++saveAllQuestions; return allChoice; }
     void alert(const std::string &message) override { lastAlert = message; }
     std::string stateDirectory() const override { return configPath; }
     FindRequest promptFind(const FindRequest &, bool) override { return request; }
     int promptGoto(int, int) override { return 1; }
     std::string monoFont() const override { return "Consolas"; }
     int defaultEol() const override { return SC_EOL_CRLF; }
-    void quit() override {}
+    void quit() override { ++quitRequests; }
     intptr_t sci(unsigned msg, uintptr_t w = 0, intptr_t l = 0) { return send(current, msg, w, l); }
     void text(const char *value) { sci(SCI_SETTEXT, 0, reinterpret_cast<intptr_t>(value)); }
+    void type(int character) {
+        wxKeyEvent event(wxEVT_CHAR);
+        event.m_keyCode = character; event.m_uniChar = character;
+        editors.at(current - 1)->GetEventHandler()->ProcessEvent(event);
+    }
     std::string text() {
         const auto length = sci(SCI_GETLENGTH);
         std::string value(length + 1, '\0');
@@ -107,12 +147,119 @@ struct TestHost : Host {
     }
 };
 void require(bool ok, const char *message) {
-    if (!ok)
+    if (!ok) {
+        std::fprintf(stderr,"Assertion failed: %s\n",message);
         throw std::runtime_error(message);
+    }
 }
-int main() {
+#include "SearchTests.h"
+#include "AutomationTests.h"
+#include "RecoveryTests.h"
+#include "ToolsTests.h"
+#include "ExtensionsTests.h"
+#include "DiskEditorTests.h"
+#include "LanguageTests.h"
+#include "SearchParityTests.h"
+#include "UsabilityTests.h"
+#include "DiskSyntaxTests.h"
+#include "ResourceLimitTests.h"
+#include "DiskSessionTests.h"
+#include "SessionViewTests.h"
+
+struct SharedViewHost final : TestHost {
+    std::vector<EditorViews *> views;
+    int modifications = 0;
+    int createEditor() override {
+        if (!parent) {
+            parent = new wxFrame(nullptr,wxID_ANY,"Shared view tests",wxDefaultPosition,wxSize(900,600));
+            parent->Show();
+        }
+        const int id = static_cast<int>(editors.size()+1);
+        auto *view = new EditorViews(parent,[this,id](const SCNotification &n) {
+            if (n.nmhdr.code == SCN_MODIFIED && (n.modificationType & (SC_MOD_INSERTTEXT|SC_MOD_DELETETEXT))) ++modifications;
+            if (observer) observer->onNotify(id,&n);
+        });
+        view->SetSize(parent->GetClientSize());
+        views.push_back(view); editors.push_back(view->primary());
+        return id;
+    }
+    intptr_t send(int doc,unsigned msg,uintptr_t w,intptr_t l) override { return views.at(doc-1)->send(msg,w,l); }
+    void destroyEditor(int doc) override {
+        delete views.at(doc-1); views.at(doc-1) = nullptr; editors.at(doc-1) = nullptr;
+    }
+    void showEditor(int doc) override {
+        current = doc;
+        for (size_t i=0;i<views.size();++i) if (views[i]) views[i]->Show(static_cast<int>(i+1)==doc);
+        views.at(doc-1)->focusEditor();
+    }
+    void typeInActiveView(int character) {
+        wxKeyEvent event(wxEVT_CHAR); event.m_keyCode=character; event.m_uniChar=character;
+        views.at(current-1)->activeView()->GetEventHandler()->ProcessEvent(event);
+    }
+};
+#include "NavigationPanelTests.h"
+#include "MainTabsTests.h"
+#include "SearchPreferencesTests.h"
+#include "SearchHistoryTests.h"
+#include "VisualWorkflowTests.h"
+#include "SelectionParityTests.h"
+#include "ThemeParityTests.h"
+#include "EditingParityTests.h"
+#include "LanguageCommentParityTests.h"
+#include "UtilityPanelParityTests.h"
+#include "PreferencesParityTests.h"
+#include "DiskViewportTests.h"
+#include "DiskFollowEditorTests.h"
+#include "CompletionTests.h"
+#include "NppMacroTests.h"
+#include "ViewParityTests.h"
+#include "ViewSyncTests.h"
+#include "EditHelpersTests.h"
+#include "ChangeHistoryTests.h"
+#include "ColumnEditingTests.h"
+#include "NativeLanguageTests.h"
+#include "GoToPositionTests.h"
+#include "EolModeTests.h"
+#include "MacroRunnerTests.h"
+#include "ResultSearchTests.h"
+#include "RunDialogTests.h"
+#include "SixGapTests.h"
+int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOnly = false,bool nativeLineOnly = false,
+    bool syntaxOnly = false,bool displayOnly = false,bool limitsOnly = false,bool selectionOnly = false,bool sessionOnly = false,
+    bool publicationOnly = false,bool udlOnly = false,bool symbolPanelOnly = false,bool extensionsOnly = false,bool mainTabsOnly = false,
+    bool viewportOnly = false,bool followOnly = false,bool commandsOnly = false,bool completionOnly = false,bool nppOnly = false,
+    bool toolsOnly = false,bool searchOnly = false,bool selectionParityOnly = false,bool themeParityOnly = false,bool editingParityOnly = false,
+    bool panelsParityOnly = false,bool preferencesParityOnly = false,bool viewSyncOnly = false,bool fileParityOnly = false,
+    bool directionOnly = false,bool changeHistoryOnly = false,bool bookmarksOnly = false,bool hiddenEditsOnly = false,
+    bool diskOperationsOnly = false,bool visualWorkflowOnly = false,bool macroWorkflowOnly = false,bool dialogLanguageOnly = false,
+    bool columnOnly = false,bool nativeLanguageOnly = false,bool gotoOnly = false,bool eolOnly = false,
+    bool macroRunnerOnly = false,bool resultSearchOnly = false,bool runDialogOnly = false,bool sixGapsOnly = false) {
     try {
-        Scintilla_RegisterClasses(GetModuleHandleW(nullptr));
+        std::fprintf(stderr,"[editor-tests] base\n");
+#ifdef __APPLE__
+        const auto executable=std::filesystem::u8path(std::string(wxStandardPaths::Get().GetExecutablePath().utf8_string()));
+        const auto fontDirectory=executable.parent_path()/"notepadSharp.app"/"Contents"/"Resources"/"Fonts";
+        int registeredFonts=0;
+        for (const auto &entry : std::filesystem::directory_iterator(fontDirectory)) {
+            if (entry.path().extension()!=".ttf") continue;
+            const auto path=entry.path().u8string();
+            auto url=CFURLCreateFromFileSystemRepresentation(nullptr,reinterpret_cast<const UInt8 *>(path.data()),path.size(),false);
+            CFErrorRef error=nullptr;
+            const bool registered=CTFontManagerRegisterFontsForURL(url,kCTFontManagerScopeProcess,&error);
+            const bool already=error && CFErrorGetCode(error)==kCTFontManagerErrorAlreadyRegistered;
+            if (error) CFRelease(error);
+            CFRelease(url);
+            require(registered || already,"bundled macOS font registers with CoreText");
+            ++registeredFonts;
+        }
+        require(registeredFonts==16,"macOS bundle contains all 16 fonts in required Fonts directory");
+        auto font=CTFontCreateWithName(CFSTR("JetBrainsMono-Regular"),12,nullptr);
+        auto family=CTFontCopyFamilyName(font);
+        const bool resolved=CFEqual(family,CFSTR("JetBrains Mono"));
+        CFRelease(family); CFRelease(font);
+        require(resolved,"bundled macOS font resolves to actual JetBrains Mono family");
+#endif
+#ifdef _WIN32
         wchar_t executable[32768]{};
         GetModuleFileNameW(nullptr, executable, 32768);
         const auto appPath = std::filesystem::path(executable).parent_path() / L"notepadSharp.exe";
@@ -148,9 +295,40 @@ int main() {
         for (HANDLE font : fonts)
             RemoveFontMemResourceEx(font);
         FreeLibrary(module);
+#endif
         TestHost host;
         App app(host);
         app.start();
+        {
+            wxAuiNotebook notebook(host.parent,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxAUI_NB_TOP|wxAUI_NB_TAB_MOVE);
+            std::map<int,wxWindow *> pages;
+            for(int id=1;id<=3;++id) {
+                auto *page=new wxPanel(&notebook); pages[id]=page;
+                notebook.AddPage(page,wxString::Format("Tab %d",id),true);
+            }
+            notebook.GetActiveTabCtrl()->MovePage(pages[3],0);
+            require(documentTabOrder(notebook,pages)==std::vector<int>({3,1,2}),
+                    "actual AUI display order is used after dragging tabs");
+        }
+        {
+            FindRequest seed; seed.find="old"; seed.action=FindAction::FindAllOpen;
+            wxTheApp->CallAfter([&] {
+                auto *field=dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("search_find",host.parent));
+                require(field!=nullptr,"modal search has actual input field");
+                field->SetValue("new pattern");
+                wxCommandEvent confirm(wxEVT_BUTTON,wxID_OK);
+                field->GetParent()->GetEventHandler()->ProcessEvent(confirm);
+            });
+            const auto result=promptFindRequest(host.parent,seed,false);
+            require(!result.cancelled&&result.find=="new pattern"&&result.action==FindAction::FindAllOpen,
+                    "modal search returns newly confirmed parameters and preserves requested action");
+            wxTheApp->CallAfter([&] {
+                auto *field=wxWindow::FindWindowByName("search_find",host.parent);
+                wxCommandEvent cancel(wxEVT_BUTTON,wxID_CANCEL);
+                field->GetParent()->GetEventHandler()->ProcessEvent(cancel);
+            });
+            require(promptFindRequest(host.parent,seed,false).cancelled,"modal search cancel does not execute stale seed");
+        }
         host.text("a  \r\nb\t\r\nlast ");
         app.onCommand(CmdTrimTrailing);
         require(host.text() == "a\r\nb\r\nlast", "trim trailing whitespace");
@@ -229,7 +407,7 @@ int main() {
         app.onCommand(CmdTabsToSpaces);
         require(host.text() == "a   b\n", "tab stops expanded");
         const auto temp = std::filesystem::temp_directory_path() /
-                          ("notepadsharp-tests-" + std::to_string(GetCurrentProcessId()));
+                          ("notepadsharp-tests-" + std::to_string(wxGetProcessId()));
         std::filesystem::create_directories(temp);
         struct Cleanup {
             std::filesystem::path path;
@@ -238,6 +416,105 @@ int main() {
                 std::filesystem::remove_all(path, ec);
             }
         } cleanup{temp};
+        if (sixGapsOnly) { runSixGapTests(temp); return 0; }
+        if (macroWorkflowOnly) { runMacroWorkflowTests(temp,false); return 0; }
+        if (visualWorkflowOnly) { runVisualWorkflowTests(temp); return 0; }
+        if (directionOnly) { runViewParityTests(temp); std::puts("Native direction tests passed"); return 0; }
+        if (changeHistoryOnly) { runChangeHistoryTests(temp); std::puts("Change history tests passed"); return 0; }
+        if (bookmarksOnly) { runDiskEditorTests(temp,false,false,true); std::puts("Paged bookmark tests passed"); return 0; }
+        if (hiddenEditsOnly) { runDiskEditorTests(temp,false,false,false,true); std::puts("Hidden edit tests passed"); return 0; }
+        if (diskOperationsOnly) { runDiskEditorTests(temp,false,false,false,false,true); std::puts("Paged operation tests passed"); return 0; }
+        if (syntaxOnly) { runDiskSyntaxTests(temp); return 0; }
+        if (selectionParityOnly) { runSelectionParityTests(temp); std::puts("Selection parity tests passed"); return 0; }
+        if (themeParityOnly) { runLanguageTests(temp); runThemeParityTests(temp); std::puts("Theme parity tests passed"); return 0; }
+        if (editingParityOnly) { runEditingParityTests(temp); runEditHelpersTests(temp); std::puts("Editing parity tests passed"); return 0; }
+        if (panelsParityOnly) { runUtilityPanelParityTests(temp); std::puts("Utility panel parity tests passed"); return 0; }
+        if (dialogLanguageOnly) { runDialogLanguageTests(temp); std::puts("Dialog language tests passed"); return 0; }
+        if (columnOnly) { runColumnEditingTests(temp); return 0; }
+        if (macroRunnerOnly) { runMacroRunnerTests(temp); return 0; }
+        if (resultSearchOnly) { runResultSearchTests(temp); return 0; }
+        if (runDialogOnly) { runRunDialogTests(temp); return 0; }
+        if (nativeLanguageOnly) { runNativeLanguageTests(temp); return 0; }
+        if (gotoOnly) {
+            wxFrame parent(nullptr,wxID_ANY,"Go To position acceptance"); parent.SetClientSize(1000,730); parent.Show();
+            runGoToPositionTests(temp,&parent,awaitDiskEditorFrame); return 0;
+        }
+        if (eolOnly) {
+            wxFrame parent(nullptr,wxID_ANY,"EOL mode acceptance"); parent.SetClientSize(1000,730); parent.Show();
+            runEolModeTests(temp,&parent,awaitDiskEditorFrame); return 0;
+        }
+        if (preferencesParityOnly) { runPreferencesParityTests(temp); std::puts("Preferences parity tests passed"); return 0; }
+        if (toolsOnly) { runToolsTests(temp); std::puts("External tool tests passed"); return 0; }
+        if (searchOnly) {
+            runSearchPreferencesTests(temp); runSearchHistoryTests(temp); runSearchTests(temp); runSearchParityTests(temp);
+            std::puts("Search compatibility tests passed"); return 0;
+        }
+        if (completionOnly) { runCompletionTests(temp); std::puts("Completion tests passed"); return 0; }
+        if (nppOnly) {
+            runViewParityTests(temp);
+            runNppMacroTests(temp);
+            runUsabilityTests(temp);
+            wxFrame parent(nullptr,wxID_ANY,"Original feature acceptance");
+            parent.SetClientSize(1000,730); parent.Show();
+            runRemainingParityTests(temp,&parent,awaitDiskEditorFrame);
+            std::puts("Npp compatibility tests passed"); return 0;
+        }
+        if (commandsOnly) {
+            wxFrame parent(nullptr,wxID_ANY,"Paged command acceptance");
+            parent.SetClientSize(1000,730); parent.Show();
+            runDiskCommandTests(temp,&parent,awaitDiskEditorFrame); return 0;
+        }
+        if (mainTabsOnly) { runMainTabsTests(temp); return 0; }
+        if (viewSyncOnly) { runViewSyncTests(temp); return 0; }
+        if (fileParityOnly) { runUsabilityTests(temp); runFileOperationParityTests(temp); return 0; }
+        if (viewportOnly) { runDiskViewportTests(temp); return 0; }
+        if (followOnly) { runDiskFollowEditorTests(temp); return 0; }
+        if (symbolPanelOnly) { runNavigationPanelTests(temp); return 0; }
+        if (extensionsOnly) { runExtensionsTests(temp); return 0; }
+        if (udlOnly) { runUdlTests(temp); runLanguageCommentParityTests(temp); std::puts("UDL and language comment compatibility tests passed"); return 0; }
+        if (limitsOnly) { runResourceLimitTests(temp); runRecoveryTests(temp); std::puts("Resource limit and backup recovery tests passed"); return 0; }
+        if (sessionOnly) { runSessionViewTests(temp); runDiskSessionTests(temp); std::puts("Portable session tests passed"); return 0; }
+        if (selectionOnly) {
+            wxFrame parent(nullptr,wxID_ANY,"Full-document selection tests");
+            const auto await = [](DiskEditorFrame &frame) {
+                const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(30);
+                while (frame.busy() && std::chrono::steady_clock::now() < deadline) {
+                    wxYieldIfNeeded(); frame.poll(); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                require(!frame.busy(),"selection frame finishes background work");
+            };
+            const auto click = [](DiskEditorFrame &frame,const wxString &label) {
+                for (auto *child : frame.GetChildren()) if (auto *button = dynamic_cast<wxButton *>(child))
+                    if (button->GetLabel() == label) {
+                        wxCommandEvent event(wxEVT_BUTTON,button->GetId()); button->GetEventHandler()->ProcessEvent(event); return;
+                    }
+                require(false,"selection test command exists");
+            };
+            runDiskSelectionTests(temp,&parent,await,click); std::puts("Full-document selection tests passed"); return 0;
+        }
+        if (displayOnly) {
+            wxFrame parent(nullptr,wxID_ANY,"Display navigation tests");
+            parent.SetClientSize(1000,730); parent.Show();
+            const auto await = [](DiskEditorFrame &frame) {
+                const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(30);
+                while (frame.busy() && std::chrono::steady_clock::now() < deadline) {
+                    wxYieldIfNeeded(); frame.poll(); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                require(!frame.busy(),"display frame finishes background work");
+            };
+            std::fprintf(stderr,"[editor-tests] display\n"); runDiskDisplayTests(temp,&parent,await);
+            std::fprintf(stderr,"[editor-tests] brace\n"); runDiskBraceTests(temp,&parent,await);
+            std::puts("Disk display and brace tests passed"); return 0;
+        }
+        if (nativeCoreOnly) {
+            wxFrame parent(nullptr,wxID_ANY,"Native macro core tests");
+            runDiskNativeSearchTests(temp,&parent); runDiskNativeTextTests(temp,&parent); return 0;
+        }
+        if (nativeLineOnly) {
+            wxFrame parent(nullptr,wxID_ANY,"Native line core tests");
+            runDiskLineTests(temp,&parent); runDiskNativeEditTests(temp,&parent); return 0;
+        }
+        if (diskOnly || navigationOnly || publicationOnly) { runDiskEditorTests(temp,navigationOnly,publicationOnly); return 0; }
         const std::string unicode = "ASCII \xe4\xb8\xad\xe6\x96\x87 \xf0\x9f\x98\x80\r\n";
         for (const auto &encoding : {"UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE"}) {
             std::string bytes, error, text, detected;
@@ -301,10 +578,68 @@ int main() {
         app.onCommand(CmdLoadSession);
         require(host.text() == "  x = 1\n  y = 2\n", "manual session restores active document");
         {
+            TestHost h; h.configPath = (temp/"paged-state").u8string(); App a(h); a.start();
+            PagedSession state; state.path = (temp/"中文 file.bin").u8string();
+            std::string raw,error; DiskDocument::Progress progress;
+            require(TextEncoding::encode(std::string(50000,'x'),"UTF-16 LE",raw,error),"encode portable session fixture");
+            require(createFileExclusive(state.path,raw,error),"create portable session source");
+            auto disk = DiskDocument::open(state.path,(temp/"paged-state/pages").u8string(),progress,error);
+            require(disk && disk->replace(2,2,std::string("y\0",2),error),"modify portable session source");
+            raw.replace(2,2,std::string("y\0",2));
+            state.recovery = disk->manifest(); state.modified = true; state.archiveSource = disk->snapshot(error);
+            state.encoding = "UTF-16 LE"; state.dual = state.horizontal = state.secondary = true;
+            state.views[0] = {400,402,90000,4,12,false}; state.views[1] = {90000,90002,91000,9,0,true};
+            state.bookmarks.add(2,4); state.bookmarks.add(10000000,10000002);
+            h.paged = {state};
+            h.savePath = (temp/"paged-session.nss").u8string(); a.onCommand(CmdSaveSession);
+            require(std::filesystem::file_size(std::filesystem::u8path(h.savePath)) > raw.size(),"manual session embeds complete paged bytes");
+            h.paged[0].archiveSource.reset(); state.archiveSource.reset(); disk->discard(); disk.reset();
+            std::filesystem::remove(std::filesystem::u8path(state.path));
+            h.openPath = h.savePath; a.onCommand(CmdLoadSession);
+            require(h.restoredPaged.size() == 1 && h.restoredPaged[0].path == state.path &&
+                h.restoredPaged[0].recovery != state.recovery && !h.restoredPaged[0].recovery.empty() && h.restoredPaged[0].encoding == state.encoding &&
+                h.restoredPaged[0].horizontal && h.restoredPaged[0].secondary &&
+                h.restoredPaged[0].views[0].caret == 90000 && h.restoredPaged[0].views[1].hex &&
+                h.restoredPaged[0].bookmarks.ranges().size() == 2 && h.restoredPaged[0].bookmarks.contains(10000001),
+                "portable session restores paged bytes after deleting original sources and caches");
+            {
+                auto restored = DiskDocument::recover(h.restoredPaged[0].recovery,error);
+                std::string bytes;
+                require(restored && sessionDocumentBytes(*restored,bytes,error) && bytes == raw &&
+                    restored->modified() && restored->encoding() == "UTF-16 LE","portable session retains encoded bytes and modified state");
+                require(createFileExclusive(state.path,"external-new-data",error),"recreate externally changed source");
+                require(!restored->save(state.path,progress,error,false),"portable session preserves original overwrite baseline");
+                restored->discard();
+            }
+            require(a.onCloseRequested(),"clean session persistence accepts saved views");
+            h.openPath = (temp/"paged-state/session.nss").u8string(); a.onCommand(CmdLoadSession);
+            require(h.restoredPaged.size() == 1 && h.restoredPaged[0].recovery.empty() && h.restoredPaged[0].bookmarks.contains(3),
+                "clean session stores paged source paths without recovery ownership");
+            std::ifstream in(h.openPath,std::ios::binary);
+            std::string invalid(std::istreambuf_iterator<char>(in),{});
+            const auto position = invalid.find("90000 90002 91000 9 0 1");
+            require(position != std::string::npos,"paged session fixture contains expected coordinates");
+            invalid.replace(position,5,"-1");
+            { std::ofstream out(h.openPath,std::ios::binary); out << invalid; }
+            require(!a.activeDocument(),"paged-only session restores without an extra ordinary document");
+            a.onCommand(CmdNew);
+            h.text("retain-on-invalid-session"); a.onCommand(CmdLoadSession);
+            require(h.text() == "retain-on-invalid-session","invalid paged coordinates reject entire session before closing documents");
+        }
+        std::string crashPagedManifest;
+        {
             TestHost first;
             first.configPath = (temp / "state").u8string();
             App a(first);
             a.start();
+            std::string error; DiskDocument::Progress progress;
+            auto disk = DiskDocument::create((temp/"recover.bin").u8string(),
+                (temp/"state/pages").u8string(),progress,error);
+            require(disk && disk->replace(0,0,"recoverable paged content",error),
+                "create real modified paged recovery fixture");
+            crashPagedManifest = disk->manifest();
+            PagedSession state; state.path = disk->path(); state.encoding = "UTF-8"; state.modified = true;
+            state.recovery = crashPagedManifest; first.paged = {state};
             first.text("unsaved recovery \xe4\xb8\xad");
             SCNotification changed{};
             changed.nmhdr.code = SCN_SAVEPOINTLEFT;
@@ -324,6 +659,13 @@ int main() {
             recovered.configPath = (temp / "state").u8string();
             App a(recovered);
             a.start();
+            require(recovered.restoredPaged.size() == 1 &&
+                recovered.restoredPaged[0].recovery == crashPagedManifest,
+                "crash checkpoint retains paged recovery manifest references");
+            std::string error,bytes;
+            auto disk = DiskDocument::recover(crashPagedManifest,error);
+            require(disk && sessionDocumentBytes(*disk,bytes,error) && bytes == "recoverable paged content",
+                "retained crash manifest restores actual paged content");
             require(recovered.text() == "unsaved recovery \xe4\xb8\xad",
                     "crash recovery restores unsaved content; second instance cannot overwrite");
             require(a.fontSize() == 18, "font preferences restored");
@@ -349,7 +691,7 @@ int main() {
             a.onCommand(CmdSave);
             fileHost.text(unicode.c_str());
             a.onCommand(CmdEncodingLatin1);
-            a.onCommand(CmdSave);
+            require(!fileHost.lastAlert.empty(), "lossy encoding conversion is refused");
             std::ifstream in(target, std::ios::binary);
             std::string value((std::istreambuf_iterator<char>(in)), {});
             require(value == "protected bytes", "failed encoding conversion never truncates original file");
@@ -371,6 +713,95 @@ int main() {
             a.openPath(malformed.u8string());
             require(fileHost.editors.size() == fileCount && fileHost.text() == unicode,
                     "invalid input encoding does not create or overwrite a tab");
+        }
+        {
+            // Independent byte fixtures, not just encoder/decoder agreement.
+            const struct { const char *name; const char *utf8; std::string bytes; } samples[]={
+                {"GBK","中文",std::string("\xd6\xd0\xce\xc4",4)},
+                {"GB18030","中文",std::string("\xd6\xd0\xce\xc4",4)},
+                {"Big5","中文",std::string("\xa4\xa4\xa4\xe5",4)},
+                {"Shift_JIS","日本",std::string("\x93\xfa\x96\x7b",4)},
+                {"EUC-KR","한국",std::string("\xc7\xd1\xb1\xb9",4)},
+                {"Windows-1252","€",std::string("\x80",1)}};
+            for(const auto &sample:samples) {
+                std::string text,bytes,error;
+                require(TextEncoding::decodeAs(sample.bytes,sample.name,text,error)&&text==sample.utf8,
+                        "legacy encoding decodes independent byte fixture");
+                require(TextEncoding::encode(sample.utf8,sample.name,bytes,error)&&bytes==sample.bytes,
+                        "legacy encoding produces expected bytes");
+            }
+            for(const auto &name:TextEncoding::choices()) {
+                const std::string input("ASCII\0line\r\n",12);
+                std::string bytes,text,error;
+                require(TextEncoding::encode(input,name,bytes,error)&&
+                        TextEncoding::decodeAs(bytes,name,text,error)&&text==input,
+                        "every supported converter preserves NUL and line endings");
+            }
+            std::string bytes,text,error,detected;
+            require(TextEncoding::encode(unicode,"GB18030",bytes,error)&&
+                    TextEncoding::decodeAs(bytes,"GB18030",text,error)&&text==unicode,
+                    "GB18030 preserves supplementary characters");
+            require(!TextEncoding::encode("😀","GBK",bytes,error)&&bytes.empty(),"GBK refuses lossy emoji conversion");
+            require(!TextEncoding::decodeAs(std::string("\x81",1),"GBK",text,error)&&text.empty(),
+                    "truncated multibyte encoding is refused");
+            for(const auto &name:{"UTF-32 LE","UTF-32 BE"}) {
+                require(TextEncoding::encode(unicode,name,bytes,error)&&
+                        TextEncoding::decode(bytes,text,detected,error)&&text==unicode&&detected==name,
+                        "UTF32 auto detection precedes UTF16 BOM");
+            }
+            TestHost h; App a(h); h.observer=&a; a.start();
+            const auto file=temp/"legacy-gbk.txt";
+            { std::ofstream out(file,std::ios::binary); out.write("\xd6\xd0\xce\xc4",4); }
+            a.openPath(file.u8string()); const int doc=h.current;
+            h.encodingChoice="GBK"; a.onCommand(CmdReopenEncoding);
+            require(h.current==doc&&h.text()=="中文","forced decode reuses document and corrects legacy bytes");
+            a.onCommand(CmdSave);
+            { std::ifstream in(file,std::ios::binary); std::string saved((std::istreambuf_iterator<char>(in)),{});
+              require(saved==std::string("\xd6\xd0\xce\xc4",4),"saving forced decoded file preserves GBK bytes"); }
+            h.savePath=(temp/"legacy.nss").u8string(); a.onCommand(CmdSaveSession);
+            a.onCommand(CmdNew); h.openPath=h.savePath; a.onCommand(CmdLoadSession);
+            require(h.text()=="中文","legacy encoding survives session restore");
+            h.text("unsaved"); h.choice=SaveChoice::Cancel; h.encodingChoice="UTF-8"; a.onCommand(CmdReopenEncoding);
+            require(h.text()=="unsaved","cancel forced reload preserves dirty document");
+        }
+        {
+            TestHost h; App a(h); h.observer=&a; a.start();
+            const int first=h.current; h.text("中文");
+            a.onCommand(CmdNew); h.text("😀"); h.encodingChoice="GBK"; a.onCommand(CmdEncodingAll);
+            require(h.lastStatus.find("UTF-8")!=std::string::npos,"failed batch encoding preserves current encoding");
+            a.onTabChanged(first);
+            require(h.lastStatus.find("UTF-8")!=std::string::npos,"failed batch encoding does not partly change earlier buffers");
+            h.encodingChoice="GB18030"; a.onCommand(CmdEncodingAll);
+            require(h.lastStatus.find("GB18030")!=std::string::npos,"successful batch encoding applies selected output encoding");
+            a.onCommand(CmdNextTab);
+            require(h.lastStatus.find("GB18030")!=std::string::npos,"batch encoding updates every editable document");
+        }
+        {
+            TestHost h; App a(h); h.observer=&a; a.start();
+            const int first=h.current; h.text("first");
+            a.onCommand(CmdNew); const int second=h.current; h.text("second");
+            a.onCommand(CmdNew); const int third=h.current; h.text("third");
+            a.onTabOrderChanged({third,first,second}); a.onTabChanged(first); a.onCommand(CmdNextTab);
+            require(h.current==second,"tab navigation follows dragged order");
+            a.onTabChanged(first); a.onCommand(CmdCloseLeft);
+            require(!h.editors[third-1]&&h.editors[first-1]&&h.editors[second-1],
+                    "close left follows dragged order");
+            a.onTabOrderChanged({first,first}); a.onCommand(CmdNextTab);
+            require(h.current==second,"invalid tab order leaves document set intact");
+        }
+        {
+            TestHost h; App a(h); h.observer=&a; a.start();
+            a.onCommand(CmdMacroStart); h.type(0x4e2d); h.type(0x1f600); a.onCommand(CmdMacroStop);
+            require(h.text()=="中😀","real wx Unicode character events insert intact text");
+            a.onCommand(CmdMacroPlay); require(h.text()=="中😀中😀","macro captures owned Unicode text");
+            a.onCommand(CmdUndo); require(h.text()=="中😀","Unicode macro playback is one undo action");
+            h.text(""); a.onCommand(CmdMacroStart);
+            const std::string input("a\0b",3);
+            h.sci(SCI_ADDTEXT,input.size(),reinterpret_cast<intptr_t>(input.data()));
+            a.onCommand(CmdMacroStop); a.onCommand(CmdMacroPlay);
+            require(h.text()==input+input,"macro captures counted text with embedded NUL");
+            h.sci(SCI_SETREADONLY,1); a.onCommand(CmdMacroPlay);
+            require(h.text()==input+input,"macro cannot mutate a read-only document");
         }
         {
             TestHost persisted;
@@ -410,9 +841,9 @@ int main() {
             a.start();
             a.onCommand(CmdMacroStart);
             require(a.macroRecording(), "macro recording starts");
-            SendMessageW(macroHost.editors[macroHost.current - 1], WM_CHAR, 'x', 0);
+            macroHost.type('x');
             macroHost.sci(SCI_LINEEND);
-            SendMessageW(macroHost.editors[macroHost.current - 1], WM_CHAR, 'y', 0);
+            macroHost.type('y');
             a.onCommand(CmdMacroStop);
             require(!a.macroRecording() && macroHost.text() == "xy", "real typing is recorded");
             a.onCommand(CmdMacroPlay);
@@ -438,10 +869,16 @@ int main() {
                     "invalid macro preserves previous macro and cannot execute arbitrary messages");
             a.onCommand(CmdMacroStart);
             a.onCommand(CmdNew);
-            require(!a.macroRecording(), "tab creation stops recording");
+            require(a.macroRecording() && a.recordedMacro().size() == 1 &&
+                a.recordedMacro()[0].kind == 1 && a.recordedMacro()[0].message == CmdNew,
+                "tab creation retains recording and captures the new-document command");
+            macroHost.type('z'); a.onCommand(CmdMacroStop);
+            require(a.recordedMacro().size() == 2 && a.recordedMacro()[1].text == "z",
+                "recording moves to the new editor before subsequent typing");
             macroHost.text("alpha alphabet beta\nal");
             macroHost.sci(SCI_DOCUMENTEND);
             a.onCommand(CmdCompleteWord);
+            a.waitBackground();
             require(macroHost.sci(SCI_AUTOCACTIVE) == 1, "word completion opens candidates");
             char candidate[256]{};
             macroHost.sci(SCI_AUTOCGETCURRENTTEXT, 0, reinterpret_cast<intptr_t>(candidate));
@@ -457,6 +894,7 @@ int main() {
             a.onNotify(macroHost.current, &added);
             require(macroHost.sci(SCI_AUTOCACTIVE) == 0, "automatic completion can be disabled");
             a.onCommand(CmdCompleteWord);
+            a.waitBackground();
             require(macroHost.sci(SCI_AUTOCACTIVE) == 1, "manual completion remains available");
         }
         {
@@ -493,6 +931,7 @@ int main() {
             folderHost.request.find = "needle";
             folderHost.request.cancelled = false;
             a.onCommand(CmdFindInFolder);
+            a.waitBackground();
             const auto report = folderHost.text();
             require(report.find("a.txt:1:1") != std::string::npos &&
                         report.find("b.txt:1:8") != std::string::npos &&
@@ -532,6 +971,7 @@ int main() {
             h.request.find = "needle";
             h.request.cancelled = false;
             a.onCommand(CmdFindInFolder);
+            a.waitBackground();
             {
                 std::ofstream out(file, std::ios::binary);
                 out << "new contents";
@@ -542,6 +982,7 @@ int main() {
                     "changed unopened file invalidates stale search positions");
             h.text("unsaved needle in memory");
             a.onCommand(CmdFindInFolder);
+            a.waitBackground();
             require(h.text().find("unsaved needle in memory") != std::string::npos,
                     "folder search uses dirty open document content");
             a.onCommand(CmdNextResult);
@@ -559,6 +1000,7 @@ int main() {
             a.openPath(cpp.u8string());
             h.sci(SCI_DOCUMENTEND);
             a.onCommand(CmdCompleteWord);
+            a.waitBackground();
             char word[256]{};
             h.sci(SCI_AUTOCGETCURRENTTEXT, 0, reinterpret_cast<intptr_t>(word));
             require(std::string(word) == "return", "completion includes lexer keywords");
@@ -694,7 +1136,7 @@ int main() {
             require(h.text() == "\ta\t b\r\n  x   y\n", "space conversion respects tab stops");
             h.text("");
             a.onCommand(CmdMacroStart);
-            SendMessageW(h.editors[h.current - 1], WM_CHAR, 'x', 0);
+            h.type('x');
             a.onCommand(CmdMacroStop);
             h.number = 3;
             a.onCommand(CmdMacroRepeat);
@@ -885,7 +1327,7 @@ int main() {
             auto run = [&](FindAction action) {
                 h.request.action = action;
                 h.request.cancelled = false;
-                a.onCommand(CmdFind);
+                a.performFind(h.request);
             };
             h.text("foo FOO foobar foo");
             h.sci(SCI_GOTOPOS, 0);
@@ -994,7 +1436,7 @@ int main() {
             auto run = [&](FindAction action) {
                 h.request.action = action;
                 h.request.cancelled = false;
-                a.onCommand(CmdFind);
+                a.performFind(h.request);
             };
             h.request.find = "(a.b)";
             h.request.replace = "\\1!";
@@ -1090,8 +1532,8 @@ int main() {
         }
         {
             TestHost h;App a(h);h.observer=&a;a.start();h.text("foo");h.sci(SCI_GOTOPOS,1);h.request.find="foo";h.request.cancelled=false;
-            a.onCommand(CmdFind);require(h.sci(SCI_GETSELECTIONSTART)==0&&h.sci(SCI_GETSELECTIONEND)==3,"wrapped search can match across original caret");
-            h.sci(SCI_GOTOPOS,2);h.request.backwards=true;a.onCommand(CmdFind);require(h.sci(SCI_GETSELECTIONSTART)==0&&h.sci(SCI_GETSELECTIONEND)==3,"backward wrap can match across original caret");
+            a.performFind(h.request);require(h.sci(SCI_GETSELECTIONSTART)==0&&h.sci(SCI_GETSELECTIONEND)==3,"wrapped search can match across original caret");
+            h.sci(SCI_GOTOPOS,2);h.request.backwards=true;a.performFind(h.request);require(h.sci(SCI_GETSELECTIONSTART)==0&&h.sci(SCI_GETSELECTIONEND)==3,"backward wrap can match across original caret");
         }
 
         {
@@ -1116,6 +1558,7 @@ int main() {
                 require(h.sci(SCI_GETSTATUS) != SC_STATUS_WARN_REGEX, "Unicode/boundary search has no runtime error");
                 return std::pair<intptr_t, intptr_t>{found, found < 0 ? -1 : h.sci(SCI_GETTARGETEND)};
             };
+#ifdef _WIN32
             // Independent oracle: Windows Unicode classification used by the original engine.
             const std::wstring samples = L"Aaz09_中éΩЖ\u0663\uFF15\u00A0\u3000\u0301!\t";
             struct Category { const char *pattern; WORD mask; bool underscore; };
@@ -1135,6 +1578,7 @@ int main() {
                             "Unicode regex classification equals native Windows tables");
                 }
             }
+#endif
             require(search("éωж", "ÉΩЖ", 0, 6, false) == std::make_pair<intptr_t,intptr_t>(0,6),
                     "native non-ASCII case-insensitive matching");
             const std::string emoji = "\xF0\x9F\x98\x80";
@@ -1233,7 +1677,7 @@ int main() {
             auto run = [&](FindAction action) {
                 h.request.action = action;
                 h.request.cancelled = false;
-                a.onCommand(CmdFind);
+                a.performFind(h.request);
             };
             h.request = {};
             h.request.regex = true;
@@ -1289,7 +1733,7 @@ int main() {
             auto run = [&](FindAction action) {
                 h.request.action = action;
                 h.request.cancelled = false;
-                a.onCommand(CmdFind);
+                a.performFind(h.request);
             };
             auto count = [&](const std::string &pattern, const std::string &text, int expected, bool matchCase = true) {
                 h.text(text.c_str());
@@ -1381,10 +1825,374 @@ int main() {
             run(FindAction::ReplaceAll);
             require(h.text() == "fooX", "Boost compatibility mode survives ICU integration");
         }
+        {
+            SharedViewHost h;
+            App a(h); h.observer = &a; a.start();
+            auto *view = h.views.at(h.current-1);
+            h.text("alpha\nbeta\n");
+            h.sci(SCI_EMPTYUNDOBUFFER); h.sci(SCI_SETSAVEPOINT);
+            view->setDual(true); view->setMap(true);
+            require(view->primary()->GetVirtualSpaceOptions()==SCVS_RECTANGULARSELECTION &&
+                    view->secondary()->GetVirtualSpaceOptions()==SCVS_RECTANGULARSELECTION,
+                    "both editing views support rectangular virtual columns");
+            require(view->primary()->GetDocPointer()==view->secondary()->GetDocPointer() &&
+                    view->primary()->GetDocPointer()==view->documentMap()->GetDocPointer(),
+                    "both editors and minimap share actual Scintilla document");
+            view->primary()->SetSelection(0,5);
+            view->activateSecondary(); h.sci(SCI_SETSEL,6,10);
+            require(view->primary()->GetSelectionStart()==0 && view->secondary()->GetSelectionStart()==6,
+                    "dual views retain independent selections");
+            const int before=h.modifications;
+            h.sci(SCI_REPLACESEL,0,reinterpret_cast<intptr_t>("BETA"));
+            require(h.text()=="alpha\nBETA\n" && view->primary()->GetText()=="alpha\nBETA\n",
+                    "secondary replacement updates primary without copying");
+            require(h.modifications==before+2,"shared edit forwards one delete and one insert notification");
+            require(a.documents().front().modified,"secondary editing marks shared document modified");
+            a.onCommand(CmdUndo);
+            require(h.text()=="alpha\nbeta\n" && !a.documents().front().modified,
+                    "shared undo restores save point from secondary");
+            a.onCommand(CmdReadOnly);
+            require(view->primary()->GetReadOnly() && view->secondary()->GetReadOnly() &&
+                    view->documentMap()->GetReadOnly(),"read-only applies to both views and map");
+            h.typeInActiveView('X');
+            require(h.text()=="alpha\nbeta\n","secondary rejects typing while read-only");
+            a.onCommand(CmdReadOnly);
+            require(!view->primary()->GetReadOnly() && !view->secondary()->GetReadOnly(),"unlocking editors clears shared read-only");
+            wxKeyEvent mapKey(wxEVT_CHAR); mapKey.m_keyCode='X'; mapKey.m_uniChar='X';
+            view->documentMap()->GetEventHandler()->ProcessEvent(mapKey);
+            require(h.text()=="alpha\nbeta\n","map input cannot edit unlocked shared document");
+            view->secondary()->GotoPos(view->secondary()->GetLength());
+            a.onCommand(CmdMacroStart); h.typeInActiveView(0x4e2d); a.onCommand(CmdMacroStop);
+            a.onCommand(CmdMacroPlay);
+            require(h.text()=="alpha\nbeta\n中中","macro records secondary keyboard input once");
+            view->setDual(false);
+            require(h.text()=="alpha\nbeta\n中中" && view->activeView()==view->primary(),
+                    "closing secondary pane retains document reference and contents");
+            view->setDual(true,true);
+            const auto settings=a.settings();
+            auto edited=settings;
+            edited.theme="Dark"; edited.tabWidth=8; edited.useTabs=true; edited.backspaceUnindent=true; edited.fontSize=15;
+            edited.styles.push_back({"python",5,0x123456,-1,true,true});
+            require(a.setSettings(edited),"valid settings accepted");
+            require(view->primary()->GetTabWidth()==8 && view->secondary()->GetTabWidth()==8 &&
+                    view->primary()->GetUseTabs() && view->secondary()->GetUseTabs() &&
+                    view->primary()->send(SCI_GETBACKSPACEUNINDENTS) && view->secondary()->send(SCI_GETBACKSPACEUNINDENTS),
+                    "global indentation applies to both views for an inheriting language");
+            a.onCommand(static_cast<Command>(CmdLanguageBase+3));
+            require(view->primary()->StyleGetBackground(STYLE_DEFAULT)==wxColour(0x24,0x24,0x24) &&
+                    view->secondary()->StyleGetBackground(STYLE_DEFAULT)==wxColour(0x24,0x24,0x24),
+                    "theme applies to both shared views");
+            require(view->primary()->StyleGetForeground(5)==wxColour(0x56,0x34,0x12) &&
+                    view->secondary()->StyleGetForeground(5)==wxColour(0x56,0x34,0x12),
+                    "per-language style applies using lexer style number");
+            require(view->primary()->GetTabWidth()==4 && view->secondary()->GetTabWidth()==4 &&
+                    !view->primary()->GetUseTabs() && !view->secondary()->GetUseTabs() &&
+                    !view->primary()->send(SCI_GETBACKSPACEUNINDENTS) && !view->secondary()->send(SCI_GETBACKSPACEUNINDENTS),
+                    "original Python four-space defaults override global indentation in both views");
+            edited.languageIndent.erase("python");
+            require(a.setSettings(edited),"Python can inherit global indentation");
+            require(view->primary()->GetTabWidth()==8 && view->secondary()->GetTabWidth()==8 &&
+                    view->primary()->GetUseTabs() && view->secondary()->GetUseTabs() &&
+                    view->primary()->send(SCI_GETBACKSPACEUNINDENTS) && view->secondary()->send(SCI_GETBACKSPACEUNINDENTS),
+                    "removing Python override restores global indentation in both views");
+            edited.languageIndent["python"]={6,false,false};
+            require(a.setSettings(edited),"independent Python indentation accepted");
+            require(view->primary()->GetTabWidth()==6 && view->secondary()->GetTabWidth()==6 &&
+                    view->primary()->send(SCI_GETINDENT)==6 && view->secondary()->send(SCI_GETINDENT)==6 &&
+                    !view->primary()->GetUseTabs() && !view->secondary()->GetUseTabs() &&
+                    !view->primary()->send(SCI_GETBACKSPACEUNINDENTS) && !view->secondary()->send(SCI_GETBACKSPACEUNINDENTS),
+                    "independent language width, spaces and backspace settings refresh both views");
+            require(view->documentMap()->StyleGetSize(0)==2,"minimap retains compact font after theme changes");
+            std::string lines;
+            for (int i=0;i<300;++i) lines+="line "+std::to_string(i)+"\n";
+            h.text(lines.c_str());
+            view->focusEditor();
+            wxYield();
+            view->setSyncScroll(true);
+            view->primary()->SetFirstVisibleLine(100);
+            wxStyledTextEvent scroll(wxEVT_STC_UPDATEUI,view->primary()->GetId());
+            scroll.SetUpdated(SC_UPDATE_V_SCROLL);
+            view->primary()->GetEventHandler()->ProcessEvent(scroll);
+            require(view->secondary()->GetFirstVisibleLine()==view->primary()->GetFirstVisibleLine(),
+                    "sync scrolling follows logical document line");
+            const auto directory=std::filesystem::temp_directory_path()/"notepadsharp-shared-views";
+            std::filesystem::create_directories(directory);
+            h.savePath=(directory/"shared.py").u8string();
+            a.onCommand(CmdSaveAs);
+            require(!a.documents().front().modified && !view->primary()->GetModify() &&
+                    !view->secondary()->GetModify(),"save resets one shared save point");
+            a.onCommand(CmdClose);
+            require(a.documents().size()==1 && a.documents().front().path.empty(),"closing shared document removes all views");
+            std::filesystem::remove_all(directory);
+        }
+        {
+            const auto symbols=documentSymbols("// fake() {}\nconst char *s=\"wrong() {}\";\nint prototype();\nint real(\n int x) const {\n if (x) {}\n}\n","cpp");
+            require(symbols.size()==1 && symbols[0].name=="real" && symbols[0].line==3,
+                    "C++ navigation skips comments strings prototypes and control blocks");
+            const std::string python="# def fake():\n\"\"\"def wrong():\npass\n\"\"\"\nclass 中文:\n  async def run(self):\n    pass\n";
+            const auto py=documentSymbols(python,"python");
+            require(py.size()==1 && py[0].container=="中文" && py[0].name=="run(self)" &&
+                    python.substr(py[0].position,3)=="run","original Python navigation retains Unicode class and UTF8 offsets");
+            require(documentSymbols("fn run() {}\n// fn fake() {}\nstruct Thing {}\n","rust").size()==1,
+                    "original Rust definition navigation excludes comments and standalone struct rows");
+            require(documentSymbols("# Heading\ntext\n## Details","markdown").size()==2,
+                    "Markdown headings are navigable");
+            const auto js=documentSymbols("function run() {}\nconst next = async (x) => x;\nclass Thing {}\n// function fake() {}","javascript");
+            require(js.size()==1 && js[0].name=="run",
+                    "original JavaScript rule controls recognized functions and class labels");
+            const auto choices=lexerStyleChoices("python");
+            require(std::any_of(choices.begin(),choices.end(),[](const auto &s) { return s.style==5 && s.name=="Keyword"; }),
+                    "style settings use actual lexer style descriptions");
+            EditorSettings s; s.theme="Dark"; s.fontFace="JetBrains Mono"; s.tabWidth=2;
+            s.styles.push_back({"python",5,0x112233,0x445566,true,false});
+            s.shortcuts[CmdFind]="Ctrl+Shift+K";
+            const auto path=(std::filesystem::temp_directory_path()/"notepadsharp-settings-test.nsp").u8string();
+            require(saveSettings(path,s),"settings file saves");
+            EditorSettings loaded;
+            require(loadSettings(path,loaded) && loaded.theme=="Dark" && loaded.fontFace==s.fontFace &&
+                    loaded.styles.size()==1 && loaded.styles[0].background==0x445566 &&
+                    loaded.shortcuts==s.shortcuts,"settings round trip retains language styles and shortcuts");
+            std::ofstream broken(std::filesystem::u8path(path),std::ios::binary|std::ios::trunc); broken<<"invalid"; broken.close();
+            const auto old=loaded;
+            require(!loadSettings(path,loaded) && loaded.theme==old.theme,"malformed settings leave current values untouched");
+            std::filesystem::remove(std::filesystem::u8path(path));
+            const std::vector<ShortcutCommand> commands={{CmdFind,"Find","Ctrl+F"},{CmdSave,"Save","Ctrl+S"}};
+            wxAcceleratorEntry entry;
+            require(shortcutEntry("Ctrl+Shift+K",CmdFind,entry) && entry.GetCommand()==CmdFind &&
+                    entry.GetKeyCode()=='K',"custom shortcut parses into correct command");
+            require(!shortcutConflicts(commands,s),"distinct custom shortcut accepted");
+            s.shortcuts[CmdFind]="Ctrl+S";
+            require(shortcutConflicts(commands,s),"custom shortcut conflict is rejected");
+            s.shortcuts[CmdFind]="";
+            require(!shortcutConflicts(commands,s),"empty custom shortcut disables binding");
+            wxKeyEvent key(wxEVT_KEY_DOWN); key.m_keyCode='F'; key.SetControlDown(true);
+            int performed=0;
+            require(routeEditorShortcut(commands,s,key,[&](int id) { performed=id; }) && performed==0,
+                    "disabled default shortcut is suppressed before editor keymap");
+            s.shortcuts[CmdFind]="Ctrl+K"; key.m_keyCode='K';
+            require(routeEditorShortcut(commands,s,key,[&](int id) { performed=id; }) && performed==CmdFind,
+                    "custom shortcut routes real key event to assigned command");
+            key.m_keyCode=WXK_RIGHT; key.SetControlDown(false);
+            require(!routeEditorShortcut(commands,s,key,[&](int id) { performed=id; }),
+                    "ordinary cursor keys pass through to editor");
+            s.fontSize=100;
+            require(!validateSettings(s),"out-of-range settings rejected");
+        }
+        {
+            const auto directory=std::filesystem::temp_directory_path()/"notepadsharp-settings-startup";
+            std::filesystem::remove_all(directory); std::filesystem::create_directories(directory);
+            {
+                TestHost h; h.configPath=directory.u8string();
+                App a(h); h.observer=&a; a.start();
+                auto s=a.settings(); s.theme="Dark"; s.tabWidth=7; s.useTabs=true; s.restoreSession=false;
+                s.defaultEncoding="UTF-16 LE"; s.defaultEol=SC_EOL_LF;
+                require(a.setSettings(s),"persist custom startup settings");
+                h.text("unsaved work"); a.checkpoint();
+            }
+            {
+                TestHost h; h.configPath=directory.u8string();
+                App a(h); h.observer=&a; a.start();
+                require(h.text().empty() && a.settings().theme=="Dark" && h.sci(SCI_GETTABWIDTH)==7 &&
+                        h.sci(SCI_GETUSETABS) && h.sci(SCI_GETEOLMODE)==SC_EOL_LF,
+                        "startup settings survive restart and session restoration can be disabled");
+                require(h.lastStatus.find("UTF-16 LE")!=std::string::npos,"default encoding applies to new document");
+            }
+            std::filesystem::remove_all(directory);
+        }
+        {
+            wxFrame frame(nullptr,wxID_ANY,"Workspace tests");
+            std::string opened,feedback; int selected=0; size_t jumped=0;
+            auto *panel=new WorkspacePanel(&frame,[&](const auto &path) { opened=path; },
+                [&](int id) { selected=id; },[&](size_t pos) { jumped=pos; },[&](const auto &s) { feedback=s; });
+            const auto directory=std::filesystem::temp_directory_path()/"notepadsharp-workspace-tests";
+            std::filesystem::remove_all(directory); std::filesystem::create_directories(directory/"a-dir");
+            std::ofstream(directory/"z.py")<<"def run():\n  pass\n";
+            std::ofstream(directory/"a-dir"/"nested.txt")<<"nested";
+            panel->setFolder(directory.u8string());
+            auto *tree=panel->tree();
+            wxTreeItemIdValue cookie;
+            const auto project=tree->GetFirstChild(tree->GetRootItem(),cookie);
+            const auto root=tree->GetFirstChild(project,cookie);
+            const auto child=tree->GetFirstChild(root,cookie);
+            require(tree->GetItemText(child)=="a-dir" && tree->GetChildrenCount(child,false)==0,
+                    "workspace directories sort first and load children lazily");
+            wxTreeEvent expand(wxEVT_TREE_ITEM_EXPANDING,tree,child);
+            tree->GetEventHandler()->ProcessEvent(expand);
+            require(tree->GetChildrenCount(child,false)==1,"expanding workspace loads real nested file");
+            const auto file=tree->GetNextChild(root,cookie);
+            wxTreeEvent activate(wxEVT_TREE_ITEM_ACTIVATED,tree,file);
+            tree->GetEventHandler()->ProcessEvent(activate);
+            require(std::filesystem::equivalent(std::filesystem::u8path(opened),directory/"z.py"),"workspace file activation opens actual path");
+            panel->updateDocuments({{7,"seven","p","python",false},{9,"nine*","q","cpp",true}},9);
+            require(panel->selectedDocuments()==std::vector<int>{9},"document list follows active document");
+            panel->documentList()->SetItemState(1,0,wxLIST_STATE_SELECTED);
+            panel->documentList()->SetItemState(0,wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);
+            wxListEvent select(wxEVT_LIST_ITEM_SELECTED,panel->documentList()->GetId()); select.SetIndex(0);
+            panel->documentList()->GetEventHandler()->ProcessEvent(select);
+            require(selected==7,"document list selects by stable document id");
+            panel->updateSymbols("def run():\n pass\ndef next():\n pass","python");
+            panel->symbolFilter()->SetValue("NEXT");
+            require(panel->symbolItems().size()==1 && panel->symbolList()->GetItemText(panel->symbolItems()[0]).Contains("next"),
+                    "function filter is case-insensitive");
+            wxTreeEvent jump(wxEVT_TREE_SEL_CHANGED,panel->symbolList(),panel->symbolItems()[0]);
+            panel->symbolList()->GetEventHandler()->ProcessEvent(jump);
+            require(jumped==21,"filtered function activation retains original byte offset");
+            std::ofstream(directory/"new.txt")<<"new";
+            panel->refreshFolder();
+            const auto refreshedProject=tree->GetFirstChild(tree->GetRootItem(),cookie);
+            const auto refreshedRoot=tree->GetFirstChild(refreshedProject,cookie);
+            wxTreeEvent refreshedExpand(wxEVT_TREE_ITEM_EXPANDING,tree,refreshedRoot);
+            tree->GetEventHandler()->ProcessEvent(refreshedExpand);
+            require(tree->GetChildrenCount(refreshedRoot,false)==3,"refresh workspace observes newly created files");
+            panel->setFolder((directory/"missing").u8string());
+            require(!feedback.empty() && std::filesystem::equivalent(std::filesystem::u8path(panel->folder()),directory),"invalid workspace keeps previous tree");
+            std::filesystem::remove_all(directory);
+        }
+        const auto group = [&](const char *name,const auto &run) {
+            std::fprintf(stderr,"[editor-tests] %s\n",name);
+            run(temp);
+        };
+        group("search",runSearchTests);
+        group("search-parity",runSearchParityTests);
+        group("search-preferences",runSearchPreferencesTests);
+        group("search-history",runSearchHistoryTests);
+        group("visual-workflows",runVisualWorkflowTests);
+        group("view-parity",runViewParityTests);
+        group("change-history",runChangeHistoryTests);
+        group("automation",runAutomationTests);
+        group("npp-macros",runNppMacroTests);
+        group("completion",runCompletionTests);
+        group("recovery",runRecoveryTests);
+        group("tools",runToolsTests);
+        group("extensions",runExtensionsTests);
+        group("languages",runLanguageTests);
+        group("theme-parity",runThemeParityTests);
+        group("editing-parity",runEditingParityTests);
+        group("column-editing",runColumnEditingTests);
+        group("native-language",runNativeLanguageTests);
+        group("macro-runner",runMacroRunnerTests);
+        group("result-search",runResultSearchTests);
+        group("run-dialog",runRunDialogTests);
+        group("six-gaps",runSixGapTests);
+        group("goto-position",[&](const std::filesystem::path &root) {
+            wxFrame parent(nullptr,wxID_ANY,"Go To position acceptance"); parent.SetClientSize(1000,730); parent.Show();
+            runGoToPositionTests(root,&parent,awaitDiskEditorFrame);
+        });
+        group("eol-mode",[&](const std::filesystem::path &root) {
+            wxFrame parent(nullptr,wxID_ANY,"EOL mode acceptance"); parent.SetClientSize(1000,730); parent.Show();
+            runEolModeTests(root,&parent,awaitDiskEditorFrame);
+        });
+        group("language-comment-parity",runLanguageCommentParityTests);
+        group("utility-panel-parity",runUtilityPanelParityTests);
+        group("preferences-parity",runPreferencesParityTests);
+        group("function list",runNavigationPanelTests);
+        group("main-tabs",runMainTabsTests);
+        group("view-sync",runViewSyncTests);
+        group("edit-helpers",runEditHelpersTests);
+        group("selection-parity",runSelectionParityTests);
+        group("whole-file-viewport",runDiskViewportTests);
+        group("paged-follow",runDiskFollowEditorTests);
+        group("disk",[](const auto &path) { runDiskEditorTests(path); });
+        group("sessions",runDiskSessionTests);
+        group("ordinary-sessions",runSessionViewTests);
+        group("usability",runUsabilityTests);
+        group("file operations",runFileOperationParityTests);
+        group("resource-limits",runResourceLimitTests);
         std::puts("Editor behavior tests passed");
         return 0;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;
     }
+}
+
+class TestApplication final : public wxApp {
+public:
+    bool OnInit() override {
+        // GUI log flushing can open an unrelated modal dialog before the
+        // dialog under test. Preserve every diagnostic in the runner's log.
+        delete wxLog::SetActiveTarget(new wxLogStderr);
+        return true;
+    }
+};
+wxIMPLEMENT_APP_NO_MAIN(TestApplication);
+
+int main(int argc,char **argv) {
+    if (argc > 1 && std::string(argv[1]) == "--external-tool-fixture") {
+        std::vector<std::string> arguments;
+#ifdef _WIN32
+        int count = 0; wchar_t **wide = CommandLineToArgvW(GetCommandLineW(),&count);
+        if (!wide) return 3;
+        for (int i = 2; i < count; ++i) {
+            const wxString argument(wide[i]); const auto bytes = argument.ToUTF8();
+            arguments.emplace_back(bytes.data(),bytes.length());
+        }
+        LocalFree(wide);
+#else
+        for (int i = 2; i < argc; ++i) arguments.emplace_back(argv[i]);
+#endif
+        if (!arguments.empty() && arguments[0] == "hold") {
+            std::fwrite("ready\n",1,6,stdout); std::fflush(stdout);
+            std::this_thread::sleep_for(std::chrono::seconds(8)); return 0;
+        }
+        if (!arguments.empty() && arguments[0] == "flood") {
+            const std::string bytes(4096,'x');
+            for (int i = 0; i < 4096; ++i) { std::fwrite(bytes.data(),1,bytes.size(),stdout); std::fwrite(bytes.data(),1,bytes.size(),stderr); }
+            return 0;
+        }
+        for (const auto &argument : arguments) {
+            const auto line = std::to_string(argument.size())+":"+argument+"\n";
+            std::fwrite(line.data(),1,line.size(),stdout);
+        }
+        std::fwrite("error\0tail\n",1,11,stderr);
+        return 7;
+    }
+    if (!wxEntryStart(argc,argv) || !wxTheApp->CallOnInit()) return 2;
+    const int result=runTests(argc > 1 && std::string(argv[1]) == "--disk-only",
+        argc > 1 && std::string(argv[1]) == "--navigation-only",
+        argc > 1 && std::string(argv[1]) == "--native-core-only",
+        argc > 1 && std::string(argv[1]) == "--native-lines-only",
+        argc > 1 && std::string(argv[1]) == "--syntax-only",
+        argc > 1 && std::string(argv[1]) == "--display-only",
+        argc > 1 && std::string(argv[1]) == "--limits-only",
+        argc > 1 && std::string(argv[1]) == "--selections-only",
+         argc > 1 && std::string(argv[1]) == "--sessions-only",
+         argc > 1 && std::string(argv[1]) == "--publication-only",
+         argc > 1 && std::string(argv[1]) == "--udl-only",
+         argc > 1 && std::string(argv[1]) == "--symbol-panel-only",
+         argc > 1 && std::string(argv[1]) == "--extensions-only",
+         argc > 1 && std::string(argv[1]) == "--main-tabs-only",
+          argc > 1 && std::string(argv[1]) == "--viewport-only",
+           argc > 1 && std::string(argv[1]) == "--follow-only",
+           argc > 1 && std::string(argv[1]) == "--commands-only",
+           argc > 1 && std::string(argv[1]) == "--completion-only",
+            argc > 1 && std::string(argv[1]) == "--npp-only",
+            argc > 1 && std::string(argv[1]) == "--tools-only",
+            argc > 1 && std::string(argv[1]) == "--search-only",
+             argc > 1 && std::string(argv[1]) == "--selection-parity-only",
+             argc > 1 && std::string(argv[1]) == "--theme-parity-only",
+             argc > 1 && std::string(argv[1]) == "--editing-parity-only",
+              argc > 1 && std::string(argv[1]) == "--panels-parity-only",
+              argc > 1 && std::string(argv[1]) == "--preferences-parity-only",
+              argc > 1 && std::string(argv[1]) == "--view-sync-only",
+              argc > 1 && std::string(argv[1]) == "--file-parity-only",
+              argc > 1 && std::string(argv[1]) == "--native-direction-only",
+               argc > 1 && std::string(argv[1]) == "--change-history-only",
+               argc > 1 && std::string(argv[1]) == "--bookmarks-only",
+               argc > 1 && std::string(argv[1]) == "--hidden-edits-only",
+               argc > 1 && std::string(argv[1]) == "--disk-operations-only",
+               argc > 1 && std::string(argv[1]) == "--visual-workflow-only",
+               argc > 1 && std::string(argv[1]) == "--macro-workflow-only",
+               argc > 1 && std::string(argv[1]) == "--dialog-language-only",
+               argc > 1 && std::string(argv[1]) == "--column-only",
+               argc > 1 && std::string(argv[1]) == "--native-language-only",
+               argc > 1 && std::string(argv[1]) == "--goto-only",
+               argc > 1 && std::string(argv[1]) == "--eol-only",
+               argc > 1 && std::string(argv[1]) == "--macro-runner-only",
+               argc > 1 && std::string(argv[1]) == "--result-search-only",
+               argc > 1 && std::string(argv[1]) == "--run-dialog-only",
+               argc > 1 && std::string(argv[1]) == "--six-gaps-only");
+    wxTheApp->OnExit();
+    wxEntryCleanup();
+    return result;
 }

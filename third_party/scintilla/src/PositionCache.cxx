@@ -281,13 +281,13 @@ Point LineLayout::PointFromPosition(int posInLine, int lineHeight, PointEnd pe) 
 			pt.y = static_cast<XYPOSITION>(subLine*lineHeight);
 			if (posInLine <= rangeSubLine.end) {
 				pt.x = positions[posInLine] - positions[rangeSubLine.start];
-				if (rangeSubLine.start != 0)	// Wrapped lines may be indented
+				if (rangeSubLine.start != 0 || hostContinuation)
 					pt.x += wrapIndent;
 				if (FlagSet(pe, PointEnd::subLineEnd))	// Return end of first subline not start of next
 					break;
 			} else if (FlagSet(pe, PointEnd::lineEnd) && (subLine == (lines-1))) {
 				pt.x = positions[numCharsInLine] - positions[rangeSubLine.start];
-				if (rangeSubLine.start != 0)	// Wrapped lines may be indented
+				if (rangeSubLine.start != 0 || hostContinuation)
 					pt.x += wrapIndent;
 			}
 		} else {
@@ -295,6 +295,17 @@ Point LineLayout::PointFromPosition(int posInLine, int lineHeight, PointEnd pe) 
 		}
 	}
 	return pt;
+}
+
+uint64_t SpecialRepresentations::Fingerprint() const {
+	uint64_t result = 0;
+	const auto add = [&](uint64_t value) { result ^= value+0x9e3779b97f4a7c15ULL+(result<<6)+(result>>2); };
+	for (const auto &entry : mapReprs) {
+		add(entry.first);
+		add(std::hash<std::string>{}(entry.second.stringRep));
+		add(static_cast<unsigned>(entry.second.appearance));
+	}
+	return result;
 }
 
 XYPOSITION LineLayout::XInLine(Sci::Position index) const noexcept {
@@ -327,7 +338,7 @@ void LineLayout::WrapLine(const Document *pdoc, Sci::Position posLineStart, Wrap
 	lines = 0;
 	// Calculate line start positions based upon width.
 	Sci::Position lastLineStart = 0;
-	XYPOSITION startOffset = wrapWidth;
+	XYPOSITION startOffset = wrapWidth-(hostContinuation ? wrapIndent : 0);
 	Sci::Position p = 0;
 	while (p < numCharsInLine) {
 		while (p < numCharsInLine && positions[p + 1] < startOffset) {
@@ -388,7 +399,8 @@ ScreenLine::ScreenLine(
 	int subLine,
 	const ViewStyle &vs,
 	XYPOSITION width_,
-	int tabWidthMinimumPixels_) :
+	int tabWidthMinimumPixels_,
+	bool rightToLeft_) :
 	ll(ll_),
 	start(ll->LineStart(subLine)),
 	len(ll->LineLength(subLine)),
@@ -396,7 +408,8 @@ ScreenLine::ScreenLine(
 	height(static_cast<float>(vs.lineHeight)),
 	ctrlCharPadding(vs.ctrlCharPadding),
 	tabWidth(vs.tabWidth),
-	tabWidthMinimumPixels(tabWidthMinimumPixels_) {
+	tabWidthMinimumPixels(tabWidthMinimumPixels_),
+	rightToLeft(rightToLeft_) {
 }
 
 ScreenLine::~ScreenLine() = default;

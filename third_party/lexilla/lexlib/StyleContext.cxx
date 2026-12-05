@@ -79,6 +79,7 @@ void StyleContext::GetCurrentLowered(char *s, Sci_PositionU len) const {
 void StyleContext::GetCurrentString(std::string &string, Transform transform) const {
 	const Sci_PositionU startPos = styler.GetStartSegment();
 	const Sci_PositionU len = currentPos - styler.GetStartSegment();
+	styler.CheckTokenAllocation(len);
 	string.resize(len);
 	if (transform == Transform::lower) {
 		styler.GetRangeLowered(startPos, currentPos, string.data(), len + 1);

@@ -1304,6 +1304,13 @@ int CellBuffer::EditionAt(Sci::Position pos) const noexcept {
 	return 0;
 }
 
+void CellBuffer::ChangeHistoryCreate(Sci::Position start,Sci::Position length,int edition) {
+    if (changeHistory && start >= 0 && length >= 0 && start <= Length() && length <= Length()-start &&
+        edition >= 1 && edition <= 4) {
+        changeHistory->EditionCreateCurrent(start,length,edition);
+    }
+}
+
 Sci::Position CellBuffer::EditionEndRun(Sci::Position pos) const noexcept {
 	if (changeHistory) {
 		return changeHistory->EditionEndRun(pos);

@@ -42,6 +42,13 @@ using namespace Lexilla;
 
 namespace {
 
+// StyleContext exposes Unicode scalars. C ctype functions only accept EOF or
+// unsigned-byte values; an out-of-range result could consume a zero-byte token.
+bool IsAsciiAlpha(int c) { return c >= 0 && c < 128 && isalpha(c); }
+bool IsAsciiUpper(int c) { return c >= 0 && c < 128 && isupper(c); }
+bool IsAsciiDigit(int c) { return c >= 0 && c < 128 && isdigit(c); }
+bool IsAsciiSpace(int c) { return c >= 0 && c < 128 && isspace(c); }
+
 inline bool IsDigitOfBase( unsigned ch, unsigned base ) {
 	if( ch < '0' || ch > 'f' ) return false;
 	if( base <= 10 ) {
@@ -103,7 +110,7 @@ inline bool checkStatement(
 		}
 	}
 	if( spaceAfter ) {
-		if( ! isspace( styler.SafeGetCharAt( curPos + i ) ) ) {
+		if( ! IsAsciiSpace( styler.SafeGetCharAt( curPos + i ) ) ) {
 			return false;
 		}
 	}
@@ -123,7 +130,7 @@ inline bool checkEndSemicolon(
 			return false;
 		}
 	}
-	while( isspace( styler.SafeGetCharAt( curPos + i ) ) ) {
+	while( IsAsciiSpace( styler.SafeGetCharAt( curPos + i ) ) ) {
 		i++;
 		if( ( curPos + i ) >= endPos ) return false;
 	}
@@ -145,29 +152,29 @@ inline bool checkKeyIdentOper(
 	newPos++;
 	if( newPos >= endPos )
 		return false;
-	if( ! isspace( styler.SafeGetCharAt( newPos ) ) )
+	if( ! IsAsciiSpace( styler.SafeGetCharAt( newPos ) ) )
 		return false;
 	newPos++;
 	if( newPos >= endPos )
 		return false;
-	while( isspace( styler.SafeGetCharAt( newPos ) ) ) {
+	while( IsAsciiSpace( styler.SafeGetCharAt( newPos ) ) ) {
 		newPos++;
 		if( newPos >= endPos )
 			return false;
 	}
-	if( ! isalpha( styler.SafeGetCharAt( newPos ) ) )
+	if( ! IsAsciiAlpha( styler.SafeGetCharAt( newPos ) ) )
 		return false;
 	newPos++;
 	if( newPos >= endPos )
 		return false;
 	char ch;
 	ch = styler.SafeGetCharAt( newPos );
-	while( isalpha( ch ) || isdigit( ch ) || ch == '_' ) {
+	while( IsAsciiAlpha( ch ) || IsAsciiDigit( ch ) || ch == '_' ) {
 		newPos++;
 		if( newPos >= endPos ) return false;
 		ch = styler.SafeGetCharAt( newPos );
 	}
-	while( isspace( styler.SafeGetCharAt( newPos ) ) ) {
+	while( IsAsciiSpace( styler.SafeGetCharAt( newPos ) ) ) {
 		newPos++;
 		if( newPos >= endPos ) return false;
 	}
@@ -193,7 +200,7 @@ void FoldModulaDoc( Sci_PositionU startPos,
 	int nextLevel = curLevel;
 
 	while( curPos < endPos ) {
-		if( ! isspace( styler.SafeGetCharAt( curPos ) ) ) visChars++;
+		if( ! IsAsciiSpace( styler.SafeGetCharAt( curPos ) ) ) visChars++;
 
 		switch( style ) {
 		case SCE_MODULA_COMMENT:
@@ -318,7 +325,7 @@ void FoldModulaDoc( Sci_PositionU startPos,
 }
 
 inline bool skipWhiteSpaces( StyleContext & sc ) {
-	while( isspace( sc.ch ) ) {
+	while( IsAsciiSpace( sc.ch ) ) {
 		sc.SetState( SCE_MODULA_DEFAULT );
 		if( sc.More() )
 			sc.Forward();
@@ -364,8 +371,8 @@ void ColouriseModulaDoc(	Sci_PositionU startPos,
 				sc.Forward();
 			}
 			else
-			if( isalpha( sc.ch ) ) {
-				if( isupper( sc.ch ) && isupper( sc.chNext ) ) {
+			if( IsAsciiAlpha( sc.ch ) ) {
+				if( IsAsciiUpper( sc.ch ) && IsAsciiUpper( sc.chNext ) ) {
 					for( i = 0; i < BUFLEN - 1; i++ ) {
 						buf[i] = sc.GetRelative(i);
 						if( !(IsAlphaNumeric( buf[i] ) || buf[i] == '_') )
@@ -394,8 +401,8 @@ void ColouriseModulaDoc(	Sci_PositionU startPos,
 				} else {
 					for( i = 0; i < BUFLEN - 1; i++ ) {
 						buf[i] = sc.GetRelative(i);
-						if( !isalpha( buf[i] ) &&
-							!isdigit( buf[i] ) &&
+						if( !IsAsciiAlpha( buf[i] ) &&
+							!IsAsciiDigit( buf[i] ) &&
 							!(buf[i] == '_') )
 							break;
 					}
@@ -408,7 +415,7 @@ void ColouriseModulaDoc(	Sci_PositionU startPos,
 				}
 			}
 			else
-			if( isdigit( sc.ch ) ) {
+			if( IsAsciiDigit( sc.ch ) ) {
 				sc.SetState( SCE_MODULA_NUMBER );
 				continue;
 			}
@@ -460,7 +467,7 @@ void ColouriseModulaDoc(	Sci_PositionU startPos,
 				if( islower( sc.chNext ) ) {
 					for( i = 0; i < BUFLEN - 1; i++ ) {
 						buf[i] = sc.GetRelative(i+1);
-						if( isspace( buf[i] ) ) break;
+						if( IsAsciiSpace( buf[i] ) ) break;
 					}
 					buf[i] = 0;
 					kl = i;
@@ -483,7 +490,7 @@ void ColouriseModulaDoc(	Sci_PositionU startPos,
 				buf[0] = sc.ch;
 				for( i = 1; i < BUFLEN - 1; i++ ) {
 					buf[i] = sc.GetRelative(i);
-					if( ! isdigit( buf[i] ) )
+					if( ! IsAsciiDigit( buf[i] ) )
 						break;
 				}
 				kl = i;
@@ -538,9 +545,9 @@ void ColouriseModulaDoc(	Sci_PositionU startPos,
 						kl++;
 
 						buf[0] = sc.GetRelative(kl);
-						if( isdigit( buf[0] ) ) {
+						if( IsAsciiDigit( buf[0] ) ) {
 							for( i = 0;; i++ ) {
-								if( !isdigit(sc.GetRelative(kl+i)) )
+								if( !IsAsciiDigit(sc.GetRelative(kl+i)) )
 									break;
 							}
 							kl += i;
@@ -560,9 +567,9 @@ void ColouriseModulaDoc(	Sci_PositionU startPos,
 									kl++;
 								}
 								buf[0] = sc.GetRelative(kl);
-								if( isdigit( buf[0] ) ) {
+								if( IsAsciiDigit( buf[0] ) ) {
 									for( i = 0;; i++ ) {
-										if( !isdigit(sc.GetRelative(kl+i)) ) {
+										if( !IsAsciiDigit(sc.GetRelative(kl+i)) ) {
 											buf[0] = sc.GetRelative(kl+i);
 											break;
 										}
@@ -583,7 +590,7 @@ void ColouriseModulaDoc(	Sci_PositionU startPos,
 						}
 
 						if( doNext ) {
-							if( ! isspace( buf[0] ) &&
+							if( ! IsAsciiSpace( buf[0] ) &&
 								buf[0] != ')' &&
 								buf[0] != '>' &&
 								buf[0] != '<' &&
@@ -706,12 +713,12 @@ void ColouriseModulaDoc(	Sci_PositionU startPos,
 				continue;
 			}
 			else
-			if( isupper( sc.ch ) && isupper( sc.chNext ) ) {
+			if( IsAsciiUpper( sc.ch ) && IsAsciiUpper( sc.chNext ) ) {
 				buf[0] = sc.ch;
 				buf[1] = sc.chNext;
 				for( i = 2; i < BUFLEN - 1; i++ ) {
 					buf[i] = sc.GetRelative(i);
-					if( !isupper( buf[i] ) )
+					if( !IsAsciiUpper( buf[i] ) )
 						break;
 				}
 				kl = i;

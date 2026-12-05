@@ -8,6 +8,8 @@
 #ifndef LEXACCESSOR_H
 #define LEXACCESSOR_H
 
+#include "DocumentMemory.h"
+
 namespace Lexilla {
 
 enum class EncodingType { eightBit, unicode, dbcs };
@@ -82,6 +84,10 @@ public:
 	}
 	Scintilla::IDocument *MultiByteAccess() const noexcept {
 		return pAccess;
+	}
+	void CheckTokenAllocation(Sci_PositionU bytes) const {
+		if (const auto *memory = dynamic_cast<const DocumentMemory *>(pAccess))
+			memory->CheckTokenAllocation(bytes);
 	}
 	/** Safe version of operator[], returning a defined value for invalid position. */
 	char SafeGetCharAt(Sci_Position position, char chDefault=' ') {

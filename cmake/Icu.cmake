@@ -1,17 +1,15 @@
-# ICU 78.1 / Unicode 17.0, static common + regular-expression components.
+# ICU 78.1 / Unicode 17.0, static Unicode, search, collation and date formatting.
 set(ICU_VENDOR "${CMAKE_SOURCE_DIR}/third_party/icu")
 file(STRINGS "${ICU_VENDOR}/common/sources.txt" ICU_COMMON_SOURCES)
 list(TRANSFORM ICU_COMMON_SOURCES PREPEND "${ICU_VENDOR}/common/")
 add_library(icu_common STATIC ${ICU_COMMON_SOURCES} "${ICU_VENDOR}/stubdata.cpp")
-add_library(icu_regex STATIC
-    "${ICU_VENDOR}/i18n/regexcmp.cpp" "${ICU_VENDOR}/i18n/regeximp.cpp"
-    "${ICU_VENDOR}/i18n/regexst.cpp" "${ICU_VENDOR}/i18n/regextxt.cpp"
-    "${ICU_VENDOR}/i18n/rematch.cpp" "${ICU_VENDOR}/i18n/repattrn.cpp"
-    "${ICU_VENDOR}/i18n/ucln_in.cpp" "${ICU_VENDOR}/i18n/uregex.cpp" "${ICU_VENDOR}/i18n/uregexc.cpp")
+file(STRINGS "${ICU_VENDOR}/i18n/sources.txt" ICU_I18N_SOURCES)
+list(TRANSFORM ICU_I18N_SOURCES PREPEND "${ICU_VENDOR}/i18n/")
+add_library(icu_regex STATIC ${ICU_I18N_SOURCES})
 foreach(icu_target icu_common icu_regex)
     target_include_directories(${icu_target} SYSTEM PUBLIC "${ICU_VENDOR}/common" "${ICU_VENDOR}/i18n")
     target_compile_definitions(${icu_target} PUBLIC U_STATIC_IMPLEMENTATION
-        UCONFIG_NO_COLLATION=1 UCONFIG_NO_FORMATTING=1 UCONFIG_NO_TRANSLITERATION=1
+        UCONFIG_NO_TRANSLITERATION=1
         U_ENABLE_DYLOAD=0)
     if(MSVC)
         target_compile_options(${icu_target} PRIVATE /utf-8 /EHsc)

@@ -1,0 +1,623 @@
+[
+  {
+    "index": 0,
+    "id": 41001,
+    "symbol": "IDM_FILE_NEW",
+    "custom": "new",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/new_off.ico",
+      "icons/light/toolbar/regular/new_off.ico",
+      "icons/light/toolbar/filled/new_off.ico",
+      "icons/light/toolbar/filled/new_off.ico",
+      "icons/dark/toolbar/regular/new_off.ico",
+      "icons/dark/toolbar/regular/new_off.ico",
+      "icons/dark/toolbar/filled/new_off.ico",
+      "icons/dark/toolbar/filled/new_off.ico",
+      "icons/standard/toolbar/newFile.bmp"
+    ]
+  },
+  {
+    "index": 1,
+    "id": 41002,
+    "symbol": "IDM_FILE_OPEN",
+    "custom": "open",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/open_off.ico",
+      "icons/light/toolbar/regular/open_off.ico",
+      "icons/light/toolbar/filled/open_off.ico",
+      "icons/light/toolbar/filled/open_off.ico",
+      "icons/dark/toolbar/regular/open_off.ico",
+      "icons/dark/toolbar/regular/open_off.ico",
+      "icons/dark/toolbar/filled/open_off.ico",
+      "icons/dark/toolbar/filled/open_off.ico",
+      "icons/standard/toolbar/openFile.bmp"
+    ]
+  },
+  {
+    "index": 2,
+    "id": 41006,
+    "symbol": "IDM_FILE_SAVE",
+    "custom": "save",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/save_off.ico",
+      "icons/light/toolbar/regular/save_dis.ico",
+      "icons/light/toolbar/filled/save_off.ico",
+      "icons/light/toolbar/filled/save_dis.ico",
+      "icons/dark/toolbar/regular/save_off.ico",
+      "icons/dark/toolbar/regular/save_dis.ico",
+      "icons/dark/toolbar/filled/save_off.ico",
+      "icons/dark/toolbar/filled/save_dis.ico",
+      "icons/standard/toolbar/saveFile.bmp"
+    ]
+  },
+  {
+    "index": 3,
+    "id": 41007,
+    "symbol": "IDM_FILE_SAVEALL",
+    "custom": "save-all",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/saveall_off.ico",
+      "icons/light/toolbar/regular/saveall_dis.ico",
+      "icons/light/toolbar/filled/saveall_off.ico",
+      "icons/light/toolbar/filled/saveall_dis.ico",
+      "icons/dark/toolbar/regular/saveall_off.ico",
+      "icons/dark/toolbar/regular/saveall_dis.ico",
+      "icons/dark/toolbar/filled/saveall_off.ico",
+      "icons/dark/toolbar/filled/saveall_dis.ico",
+      "icons/standard/toolbar/saveAll.bmp"
+    ]
+  },
+  {
+    "index": 4,
+    "id": 41003,
+    "symbol": "IDM_FILE_CLOSE",
+    "custom": "close",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/close_off.ico",
+      "icons/light/toolbar/regular/close_off.ico",
+      "icons/light/toolbar/filled/close_off.ico",
+      "icons/light/toolbar/filled/close_off.ico",
+      "icons/dark/toolbar/regular/close_off.ico",
+      "icons/dark/toolbar/regular/close_off.ico",
+      "icons/dark/toolbar/filled/close_off.ico",
+      "icons/dark/toolbar/filled/close_off.ico",
+      "icons/standard/toolbar/closeFile.bmp"
+    ]
+  },
+  {
+    "index": 5,
+    "id": 41004,
+    "symbol": "IDM_FILE_CLOSEALL",
+    "custom": "close-all",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/closeall_off.ico",
+      "icons/light/toolbar/regular/closeall_off.ico",
+      "icons/light/toolbar/filled/closeall_off.ico",
+      "icons/light/toolbar/filled/closeall_off.ico",
+      "icons/dark/toolbar/regular/closeall_off.ico",
+      "icons/dark/toolbar/regular/closeall_off.ico",
+      "icons/dark/toolbar/filled/closeall_off.ico",
+      "icons/dark/toolbar/filled/closeall_off.ico",
+      "icons/standard/toolbar/closeAll.bmp"
+    ]
+  },
+  {
+    "index": 6,
+    "id": 41010,
+    "symbol": "IDM_FILE_PRINT",
+    "custom": "print",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/print_off.ico",
+      "icons/light/toolbar/regular/print_off.ico",
+      "icons/light/toolbar/filled/print_off.ico",
+      "icons/light/toolbar/filled/print_off.ico",
+      "icons/dark/toolbar/regular/print_off.ico",
+      "icons/dark/toolbar/regular/print_off.ico",
+      "icons/dark/toolbar/filled/print_off.ico",
+      "icons/dark/toolbar/filled/print_off.ico",
+      "icons/standard/toolbar/print.bmp"
+    ]
+  },
+  {
+    "index": 7,
+    "id": 0,
+    "symbol": "0"
+  },
+  {
+    "index": 8,
+    "id": 42001,
+    "symbol": "IDM_EDIT_CUT",
+    "custom": "cut",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/cut_off.ico",
+      "icons/light/toolbar/regular/cut_dis.ico",
+      "icons/light/toolbar/filled/cut_off.ico",
+      "icons/light/toolbar/filled/cut_dis.ico",
+      "icons/dark/toolbar/regular/cut_off.ico",
+      "icons/dark/toolbar/regular/cut_dis.ico",
+      "icons/dark/toolbar/filled/cut_off.ico",
+      "icons/dark/toolbar/filled/cut_dis.ico",
+      "icons/standard/toolbar/cut.bmp"
+    ]
+  },
+  {
+    "index": 9,
+    "id": 42002,
+    "symbol": "IDM_EDIT_COPY",
+    "custom": "copy",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/copy_off.ico",
+      "icons/light/toolbar/regular/copy_dis.ico",
+      "icons/light/toolbar/filled/copy_off.ico",
+      "icons/light/toolbar/filled/copy_dis.ico",
+      "icons/dark/toolbar/regular/copy_off.ico",
+      "icons/dark/toolbar/regular/copy_dis.ico",
+      "icons/dark/toolbar/filled/copy_off.ico",
+      "icons/dark/toolbar/filled/copy_dis.ico",
+      "icons/standard/toolbar/copy.bmp"
+    ]
+  },
+  {
+    "index": 10,
+    "id": 42005,
+    "symbol": "IDM_EDIT_PASTE",
+    "custom": "paste",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/paste_off.ico",
+      "icons/light/toolbar/regular/paste_dis.ico",
+      "icons/light/toolbar/filled/paste_off.ico",
+      "icons/light/toolbar/filled/paste_dis.ico",
+      "icons/dark/toolbar/regular/paste_off.ico",
+      "icons/dark/toolbar/regular/paste_dis.ico",
+      "icons/dark/toolbar/filled/paste_off.ico",
+      "icons/dark/toolbar/filled/paste_dis.ico",
+      "icons/standard/toolbar/paste.bmp"
+    ]
+  },
+  {
+    "index": 11,
+    "id": 0,
+    "symbol": "0"
+  },
+  {
+    "index": 12,
+    "id": 42003,
+    "symbol": "IDM_EDIT_UNDO",
+    "custom": "undo",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/undo_off.ico",
+      "icons/light/toolbar/regular/undo_dis.ico",
+      "icons/light/toolbar/filled/undo_off.ico",
+      "icons/light/toolbar/filled/undo_dis.ico",
+      "icons/dark/toolbar/regular/undo_off.ico",
+      "icons/dark/toolbar/regular/undo_dis.ico",
+      "icons/dark/toolbar/filled/undo_off.ico",
+      "icons/dark/toolbar/filled/undo_dis.ico",
+      "icons/standard/toolbar/undo.bmp"
+    ]
+  },
+  {
+    "index": 13,
+    "id": 42004,
+    "symbol": "IDM_EDIT_REDO",
+    "custom": "redo",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/redo_off.ico",
+      "icons/light/toolbar/regular/redo_dis.ico",
+      "icons/light/toolbar/filled/redo_off.ico",
+      "icons/light/toolbar/filled/redo_dis.ico",
+      "icons/dark/toolbar/regular/redo_off.ico",
+      "icons/dark/toolbar/regular/redo_dis.ico",
+      "icons/dark/toolbar/filled/redo_off.ico",
+      "icons/dark/toolbar/filled/redo_dis.ico",
+      "icons/standard/toolbar/redo.bmp"
+    ]
+  },
+  {
+    "index": 14,
+    "id": 0,
+    "symbol": "0"
+  },
+  {
+    "index": 15,
+    "id": 43001,
+    "symbol": "IDM_SEARCH_FIND",
+    "custom": "find",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/find_off.ico",
+      "icons/light/toolbar/regular/find_off.ico",
+      "icons/light/toolbar/filled/find_off.ico",
+      "icons/light/toolbar/filled/find_off.ico",
+      "icons/dark/toolbar/regular/find_off.ico",
+      "icons/dark/toolbar/regular/find_off.ico",
+      "icons/dark/toolbar/filled/find_off.ico",
+      "icons/dark/toolbar/filled/find_off.ico",
+      "icons/standard/toolbar/find.bmp"
+    ]
+  },
+  {
+    "index": 16,
+    "id": 43003,
+    "symbol": "IDM_SEARCH_REPLACE",
+    "custom": "replace",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/findrep_off.ico",
+      "icons/light/toolbar/regular/findrep_off.ico",
+      "icons/light/toolbar/filled/findrep_off.ico",
+      "icons/light/toolbar/filled/findrep_off.ico",
+      "icons/dark/toolbar/regular/findrep_off.ico",
+      "icons/dark/toolbar/regular/findrep_off.ico",
+      "icons/dark/toolbar/filled/findrep_off.ico",
+      "icons/dark/toolbar/filled/findrep_off.ico",
+      "icons/standard/toolbar/findReplace.bmp"
+    ]
+  },
+  {
+    "index": 17,
+    "id": 0,
+    "symbol": "0"
+  },
+  {
+    "index": 18,
+    "id": 44023,
+    "symbol": "IDM_VIEW_ZOOMIN",
+    "custom": "zoom-in",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/zoomIn_off.ico",
+      "icons/light/toolbar/regular/zoomIn_off.ico",
+      "icons/light/toolbar/filled/zoomIn_off.ico",
+      "icons/light/toolbar/filled/zoomIn_off.ico",
+      "icons/dark/toolbar/regular/zoomIn_off.ico",
+      "icons/dark/toolbar/regular/zoomIn_off.ico",
+      "icons/dark/toolbar/filled/zoomIn_off.ico",
+      "icons/dark/toolbar/filled/zoomIn_off.ico",
+      "icons/standard/toolbar/zoomIn.bmp"
+    ]
+  },
+  {
+    "index": 19,
+    "id": 44024,
+    "symbol": "IDM_VIEW_ZOOMOUT",
+    "custom": "zoom-out",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/zoomOut_off.ico",
+      "icons/light/toolbar/regular/zoomOut_off.ico",
+      "icons/light/toolbar/filled/zoomOut_off.ico",
+      "icons/light/toolbar/filled/zoomOut_off.ico",
+      "icons/dark/toolbar/regular/zoomOut_off.ico",
+      "icons/dark/toolbar/regular/zoomOut_off.ico",
+      "icons/dark/toolbar/filled/zoomOut_off.ico",
+      "icons/dark/toolbar/filled/zoomOut_off.ico",
+      "icons/standard/toolbar/zoomOut.bmp"
+    ]
+  },
+  {
+    "index": 20,
+    "id": 0,
+    "symbol": "0"
+  },
+  {
+    "index": 21,
+    "id": 44035,
+    "symbol": "IDM_VIEW_SYNSCROLLV",
+    "custom": "sync-vertical",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/syncV_off.ico",
+      "icons/light/toolbar/regular/syncV_dis.ico",
+      "icons/light/toolbar/filled/syncV_off.ico",
+      "icons/light/toolbar/filled/syncV_dis.ico",
+      "icons/dark/toolbar/regular/syncV_off.ico",
+      "icons/dark/toolbar/regular/syncV_dis.ico",
+      "icons/dark/toolbar/filled/syncV_off.ico",
+      "icons/dark/toolbar/filled/syncV_dis.ico",
+      "icons/standard/toolbar/syncV.bmp"
+    ]
+  },
+  {
+    "index": 22,
+    "id": 44036,
+    "symbol": "IDM_VIEW_SYNSCROLLH",
+    "custom": "sync-horizontal",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/syncH_off.ico",
+      "icons/light/toolbar/regular/syncH_dis.ico",
+      "icons/light/toolbar/filled/syncH_off.ico",
+      "icons/light/toolbar/filled/syncH_dis.ico",
+      "icons/dark/toolbar/regular/syncH_off.ico",
+      "icons/dark/toolbar/regular/syncH_dis.ico",
+      "icons/dark/toolbar/filled/syncH_off.ico",
+      "icons/dark/toolbar/filled/syncH_dis.ico",
+      "icons/standard/toolbar/syncH.bmp"
+    ]
+  },
+  {
+    "index": 23,
+    "id": 0,
+    "symbol": "0"
+  },
+  {
+    "index": 24,
+    "id": 44022,
+    "symbol": "IDM_VIEW_WRAP",
+    "custom": "word-wrap",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/wrap_off.ico",
+      "icons/light/toolbar/regular/wrap_off.ico",
+      "icons/light/toolbar/filled/wrap_off.ico",
+      "icons/light/toolbar/filled/wrap_off.ico",
+      "icons/dark/toolbar/regular/wrap_off.ico",
+      "icons/dark/toolbar/regular/wrap_off.ico",
+      "icons/dark/toolbar/filled/wrap_off.ico",
+      "icons/dark/toolbar/filled/wrap_off.ico",
+      "icons/standard/toolbar/wrap.bmp"
+    ]
+  },
+  {
+    "index": 25,
+    "id": 44019,
+    "symbol": "IDM_VIEW_ALL_CHARACTERS",
+    "custom": "all-chars",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/allChars_off.ico",
+      "icons/light/toolbar/regular/allChars_off.ico",
+      "icons/light/toolbar/filled/allChars_off.ico",
+      "icons/light/toolbar/filled/allChars_off.ico",
+      "icons/dark/toolbar/regular/allChars_off.ico",
+      "icons/dark/toolbar/regular/allChars_off.ico",
+      "icons/dark/toolbar/filled/allChars_off.ico",
+      "icons/dark/toolbar/filled/allChars_off.ico",
+      "icons/standard/toolbar/allChars.bmp"
+    ]
+  },
+  {
+    "index": 26,
+    "id": 44020,
+    "symbol": "IDM_VIEW_INDENT_GUIDE",
+    "custom": "indent-guide",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/indentGuide_off.ico",
+      "icons/light/toolbar/regular/indentGuide_off.ico",
+      "icons/light/toolbar/filled/indentGuide_off.ico",
+      "icons/light/toolbar/filled/indentGuide_off.ico",
+      "icons/dark/toolbar/regular/indentGuide_off.ico",
+      "icons/dark/toolbar/regular/indentGuide_off.ico",
+      "icons/dark/toolbar/filled/indentGuide_off.ico",
+      "icons/dark/toolbar/filled/indentGuide_off.ico",
+      "icons/standard/toolbar/indentGuide.bmp"
+    ]
+  },
+  {
+    "index": 27,
+    "id": 0,
+    "symbol": "0"
+  },
+  {
+    "index": 28,
+    "id": 46250,
+    "symbol": "IDM_LANG_USER_DLG",
+    "custom": "udl-dlg",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/udl_off.ico",
+      "icons/light/toolbar/regular/udl_off.ico",
+      "icons/light/toolbar/filled/udl_off.ico",
+      "icons/light/toolbar/filled/udl_off.ico",
+      "icons/dark/toolbar/regular/udl_off.ico",
+      "icons/dark/toolbar/regular/udl_off.ico",
+      "icons/dark/toolbar/filled/udl_off.ico",
+      "icons/dark/toolbar/filled/udl_off.ico",
+      "icons/standard/toolbar/udl.bmp"
+    ]
+  },
+  {
+    "index": 29,
+    "id": 44080,
+    "symbol": "IDM_VIEW_DOC_MAP",
+    "custom": "doc-map",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/docMap_off.ico",
+      "icons/light/toolbar/regular/docMap_off.ico",
+      "icons/light/toolbar/filled/docMap_off.ico",
+      "icons/light/toolbar/filled/docMap_off.ico",
+      "icons/dark/toolbar/regular/docMap_off.ico",
+      "icons/dark/toolbar/regular/docMap_off.ico",
+      "icons/dark/toolbar/filled/docMap_off.ico",
+      "icons/dark/toolbar/filled/docMap_off.ico",
+      "icons/standard/toolbar/docMap.bmp"
+    ]
+  },
+  {
+    "index": 30,
+    "id": 44070,
+    "symbol": "IDM_VIEW_DOCLIST",
+    "custom": "doc-list",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/docList_off.ico",
+      "icons/light/toolbar/regular/docList_off.ico",
+      "icons/light/toolbar/filled/docList_off.ico",
+      "icons/light/toolbar/filled/docList_off.ico",
+      "icons/dark/toolbar/regular/docList_off.ico",
+      "icons/dark/toolbar/regular/docList_off.ico",
+      "icons/dark/toolbar/filled/docList_off.ico",
+      "icons/dark/toolbar/filled/docList_off.ico",
+      "icons/standard/toolbar/docList.bmp"
+    ]
+  },
+  {
+    "index": 31,
+    "id": 44084,
+    "symbol": "IDM_VIEW_FUNC_LIST",
+    "custom": "function-list",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/funcList_off.ico",
+      "icons/light/toolbar/regular/funcList_off.ico",
+      "icons/light/toolbar/filled/funcList_off.ico",
+      "icons/light/toolbar/filled/funcList_off.ico",
+      "icons/dark/toolbar/regular/funcList_off.ico",
+      "icons/dark/toolbar/regular/funcList_off.ico",
+      "icons/dark/toolbar/filled/funcList_off.ico",
+      "icons/dark/toolbar/filled/funcList_off.ico",
+      "icons/standard/toolbar/funcList.bmp"
+    ]
+  },
+  {
+    "index": 32,
+    "id": 44085,
+    "symbol": "IDM_VIEW_FILEBROWSER",
+    "custom": "folder-as-workspace",
+    "custom_disabled": false,
+    "resources": [
+      "icons/light/toolbar/regular/fileBrowser_off.ico",
+      "icons/light/toolbar/regular/fileBrowser_off.ico",
+      "icons/light/toolbar/filled/fileBrowser_off.ico",
+      "icons/light/toolbar/filled/fileBrowser_off.ico",
+      "icons/dark/toolbar/regular/fileBrowser_off.ico",
+      "icons/dark/toolbar/regular/fileBrowser_off.ico",
+      "icons/dark/toolbar/filled/fileBrowser_off.ico",
+      "icons/dark/toolbar/filled/fileBrowser_off.ico",
+      "icons/standard/toolbar/fileBrowser.bmp"
+    ]
+  },
+  {
+    "index": 33,
+    "id": 0,
+    "symbol": "0"
+  },
+  {
+    "index": 34,
+    "id": 44097,
+    "symbol": "IDM_VIEW_MONITORING",
+    "custom": "monitoring",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/monitoring_off.ico",
+      "icons/light/toolbar/regular/monitoring_dis.ico",
+      "icons/light/toolbar/filled/monitoring_off.ico",
+      "icons/light/toolbar/filled/monitoring_dis.ico",
+      "icons/dark/toolbar/regular/monitoring_off.ico",
+      "icons/dark/toolbar/regular/monitoring_dis.ico",
+      "icons/dark/toolbar/filled/monitoring_off.ico",
+      "icons/dark/toolbar/filled/monitoring_dis.ico",
+      "icons/standard/toolbar/monitoring.bmp"
+    ]
+  },
+  {
+    "index": 35,
+    "id": 0,
+    "symbol": "0"
+  },
+  {
+    "index": 36,
+    "id": 42018,
+    "symbol": "IDM_MACRO_STARTRECORDINGMACRO",
+    "custom": "record",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/startrecord_off.ico",
+      "icons/light/toolbar/regular/startrecord_dis.ico",
+      "icons/light/toolbar/filled/startrecord_off.ico",
+      "icons/light/toolbar/filled/startrecord_dis.ico",
+      "icons/dark/toolbar/regular/startrecord_off.ico",
+      "icons/dark/toolbar/regular/startrecord_dis.ico",
+      "icons/dark/toolbar/filled/startrecord_off.ico",
+      "icons/dark/toolbar/filled/startrecord_dis.ico",
+      "icons/standard/toolbar/startRecord.bmp"
+    ]
+  },
+  {
+    "index": 37,
+    "id": 42019,
+    "symbol": "IDM_MACRO_STOPRECORDINGMACRO",
+    "custom": "stop-record",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/stoprecord_off.ico",
+      "icons/light/toolbar/regular/stoprecord_dis.ico",
+      "icons/light/toolbar/filled/stoprecord_off.ico",
+      "icons/light/toolbar/filled/stoprecord_dis.ico",
+      "icons/dark/toolbar/regular/stoprecord_off.ico",
+      "icons/dark/toolbar/regular/stoprecord_dis.ico",
+      "icons/dark/toolbar/filled/stoprecord_off.ico",
+      "icons/dark/toolbar/filled/stoprecord_dis.ico",
+      "icons/standard/toolbar/stopRecord.bmp"
+    ]
+  },
+  {
+    "index": 38,
+    "id": 42021,
+    "symbol": "IDM_MACRO_PLAYBACKRECORDEDMACRO",
+    "custom": "playback",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/playrecord_off.ico",
+      "icons/light/toolbar/regular/playrecord_dis.ico",
+      "icons/light/toolbar/filled/playrecord_off.ico",
+      "icons/light/toolbar/filled/playrecord_dis.ico",
+      "icons/dark/toolbar/regular/playrecord_off.ico",
+      "icons/dark/toolbar/regular/playrecord_dis.ico",
+      "icons/dark/toolbar/filled/playrecord_off.ico",
+      "icons/dark/toolbar/filled/playrecord_dis.ico",
+      "icons/standard/toolbar/playRecord.bmp"
+    ]
+  },
+  {
+    "index": 39,
+    "id": 42032,
+    "symbol": "IDM_MACRO_RUNMULTIMACRODLG",
+    "custom": "playback-multiple",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/playrecord_m_off.ico",
+      "icons/light/toolbar/regular/playrecord_m_dis.ico",
+      "icons/light/toolbar/filled/playrecord_m_off.ico",
+      "icons/light/toolbar/filled/playrecord_m_dis.ico",
+      "icons/dark/toolbar/regular/playrecord_m_off.ico",
+      "icons/dark/toolbar/regular/playrecord_m_dis.ico",
+      "icons/dark/toolbar/filled/playrecord_m_off.ico",
+      "icons/dark/toolbar/filled/playrecord_m_dis.ico",
+      "icons/standard/toolbar/playRecord_m.bmp"
+    ]
+  },
+  {
+    "index": 40,
+    "id": 42025,
+    "symbol": "IDM_MACRO_SAVECURRENTMACRO",
+    "custom": "save-macro",
+    "custom_disabled": true,
+    "resources": [
+      "icons/light/toolbar/regular/saverecord_off.ico",
+      "icons/light/toolbar/regular/saverecord_dis.ico",
+      "icons/light/toolbar/filled/saverecord_off.ico",
+      "icons/light/toolbar/filled/saverecord_dis.ico",
+      "icons/dark/toolbar/regular/saverecord_off.ico",
+      "icons/dark/toolbar/regular/saverecord_dis.ico",
+      "icons/dark/toolbar/filled/saverecord_off.ico",
+      "icons/dark/toolbar/filled/saverecord_dis.ico",
+      "icons/standard/toolbar/saveRecord.bmp"
+    ]
+  }
+]
