@@ -1,4 +1,8 @@
 #pragma once
+#include "InformationDialog.h"
+#include "ToolbarImages.h"
+#include "ToolbarArt.h"
+#include <wx/aui/auibar.h>
 #include "VisualDecorations.h"
 #ifdef __WXOSX_COCOA__
 bool nativeEditorIsFirstResponder(NativeEditor *editor);

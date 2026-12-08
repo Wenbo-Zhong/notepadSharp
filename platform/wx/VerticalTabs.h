@@ -1,6 +1,7 @@
 #pragma once
 #include "Settings.h"
 #include "TabColours.h"
+#include "TabColourState.h"
 #include <wx/scrolwin.h>
 #include <wx/dcbuffer.h>
 #include <wx/aui/auibook.h>
@@ -11,7 +12,6 @@
 #include <functional>
 
 inline wxColour tabWxColour(int rgb) { return wxColour((rgb>>16)&255,(rgb>>8)&255,rgb&255); }
-struct TabColourState { int value = -1; bool focused = true; };
 
 inline wxString compactTabCaption(const wxString &title,int length) {
     if (length <= 0 || title.length() <= static_cast<size_t>(length)) return title;

@@ -108,6 +108,8 @@ Windows 新快捷键：Ctrl+Shift+S 全部保存，Ctrl+Shift+W 全部关闭，C
 
 运行 `ctest --test-dir build --output-on-failure`（Visual Studio 加 `-C Release`）。测试使用真实 Scintilla 编辑器、AUI 标签和搜索对话框，覆盖文本变换、撤销、正则、宏、编码、会话和外部修改保护。Linux 无桌面环境时可使用 `xvfb-run -a ctest --test-dir build --output-on-failure`。每轮实际执行平台与结果见对齐记录；Windows/Linux 自动化入口见 `.github/workflows/desktop.yml`，不以 macOS 结果替代三端系统验收。
 
+代码职责、共享 UI 库和后续重构边界见 [代码结构说明](docs/code-structure.md)。应用和编辑器回归共用 `notepadsharp_ui`，测试不再直接包含应用入口源码。
+
 ## 会话、恢复与跨文档搜索
 
 “宏”菜单提供命名保存、运行和删除宏；录制支持跨文档新建、关闭、切换、搜索、文本处理及列插入，普通/分页文档共用动作格式，每份文档分别保留整次撤销。可导入原版 `shortcuts.xml`，并继续读取原 `.nsm` 格式。“文本处理”提供列文字/编号、精确整数/小数及自然排序，书签菜单提供行批处理。

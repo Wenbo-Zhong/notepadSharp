@@ -1,4 +1,5 @@
 #include "SearchDialog.h"
+#include "WxStrings.h"
 #include "FolderLimitsDialog.h"
 #include <wx/combobox.h>
 #include <wx/slider.h>
@@ -9,8 +10,8 @@
 #include "FolderFilters.h"
 #include <filesystem>
 namespace {
-wxString W(const std::string &s) { return wxString::FromUTF8(s); }
-std::string U(const wxString &s) { const auto b=s.ToUTF8(); return b.data()?std::string(b.data(),b.length()):std::string(); }
+using notepadsharp::wxui::W;
+using notepadsharp::wxui::U;
 }
 wxBEGIN_EVENT_TABLE(SearchFrame, wxDialog)
     EVT_BUTTON(wxID_ANY, SearchFrame::OnAction)

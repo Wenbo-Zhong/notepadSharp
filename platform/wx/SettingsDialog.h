@@ -1,5 +1,6 @@
 #pragma once
 #include "Settings.h"
+#include "ShortcutCommand.h"
 #include "NppImport.h"
 #include "DialogLanguage.h"
 #include "NppCommands.h"
@@ -22,12 +23,6 @@
 #include <limits>
 #include <tuple>
 
-struct ShortcutCommand {
-    int id;
-    wxString label, defaultKey;
-    size_t importedIndex = SIZE_MAX;
-    std::vector<wxString> retiredKeys;
-};
 inline std::vector<wxString> shortcutKeys(const ShortcutCommand &command,const EditorSettings &s) {
     const ImportedShortcut *binding = command.importedIndex < s.importedShortcuts.size() ? &s.importedShortcuts[command.importedIndex] : nullptr;
     if (!binding) for (const auto &b : s.importedShortcuts) if (b.command == command.id) { binding = &b; break; }

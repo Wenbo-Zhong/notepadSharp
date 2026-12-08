@@ -59,11 +59,13 @@
 #include "PathCompletion.h"
 #include "WorkflowDialog.h"
 #include "WorkflowFiles.h"
+#include "FileWorkflow.h"
+#include "WxStrings.h"
 #include <wx/confbase.h>
 
 namespace DiskEditorUI {
-inline std::string utf8(const wxString &s) { const auto b = s.ToUTF8(); return b.data() ? std::string(b.data(),b.length()) : std::string(); }
-inline wxString wide(const std::string &s) { return wxString::FromUTF8(s); }
+inline std::string utf8(const wxString &s) { return notepadsharp::wxui::U(s); }
+inline wxString wide(const std::string &s) { return notepadsharp::wxui::W(s); }
 inline bool parseHex(const std::string &text,std::string &bytes,std::string &error) {
     bytes.clear(); int high = -1;
     for (unsigned char c : text) {
@@ -2044,16 +2046,10 @@ private:
     std::string chooseFilePath(const std::string &title,bool save,const std::string &name = {},
         const std::string &filter = "所有文件|*") {
         const auto settings = application_ ? application_->settings() : EditorSettings{};
-        const auto directory = fileDialogDirectory(settings,path(),std::filesystem::current_path().u8string(),
-            [](const std::string &value) { return DiskEditorUI::utf8(wxExpandEnvVars(DiskEditorUI::wide(value))); });
-        const auto result = showWorkflowDialog(this,{title,directory,name,filter,save});
-        if (!result.error.empty()) showError(result.error);
-        std::error_code ec;
-        if (application_ && settings.openSaveDirectoryMode == 1 && !result.directory.empty() &&
-            std::filesystem::is_directory(std::filesystem::u8path(result.directory),ec)) {
-            auto updated = settings; updated.lastDialogDirectory = result.directory;
-            if (application_->setSettings(updated)) wxSetWorkingDirectory(DiskEditorUI::wide(result.directory));
-        }
+        notepadsharp::wxui::SaveDialogSettings saveSettings;
+        if (application_) saveSettings = [this](const EditorSettings &updated) { return application_->setSettings(updated); };
+        const auto result = notepadsharp::wxui::chooseWorkflowFile(this,{title,{},name,filter,save},
+            settings,path(),saveSettings,[this](const std::string &error) { showError(error); });
         return result.accepted && !result.paths.empty() ? result.paths.front() : std::string();
     }
     void saveTo(bool copy,const std::function<void(bool)> &finish = {}) {

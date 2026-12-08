@@ -1,4 +1,6 @@
 #pragma once
+#include "InformationDialog.h"
+#include "PrintSettingsDialog.h"
 #include "NativeLanguage.h"
 #include "NativeMessageDialog.h"
 #include <wx/modalhook.h>

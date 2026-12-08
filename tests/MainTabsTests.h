@@ -1,9 +1,28 @@
 #pragma once
 #include "NppCommands.h"
 #include <wx/modalhook.h>
-#define NOTEPADSHARP_NO_APP
-#include "../platform/wx/Main.cpp"
-#undef NOTEPADSHARP_NO_APP
+#include "MainFrame.h"
+#include "WxStrings.h"
+#include "VerticalTabs.h"
+#include "ProjectTreePanel.h"
+#include "WindowManagerDialog.h"
+#include "NativeDroppedFiles.h"
+#include "IncrementalFindBar.h"
+#include "UtilityPanels.h"
+#include "MacroRunnerDialog.h"
+#include "FindInResultsDialog.h"
+#include "RunDialog.h"
+#include "WorkflowFiles.h"
+#include "RecentFilesMenu.h"
+#include "FileOperations.h"
+#include <wx/dcmemory.h>
+#include <wx/clipbrd.h>
+#include <wx/fileconf.h>
+#include <wx/splitter.h>
+
+using notepadsharp::wxui::MainFrame;
+using notepadsharp::wxui::U;
+using notepadsharp::wxui::W;
 
 #ifdef __WXOSX_COCOA__
 bool nativeEditorDropFiles(NativeEditor *editor,const std::vector<std::string> &paths);
