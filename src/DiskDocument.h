@@ -177,6 +177,7 @@ public:
     void historyMemoryBudget(size_t bytes) { historyMemoryBudget_ = bytes; spillHistory(); }
     size_t undoCount() const { return undo_.size(); }
     size_t redoCount() const { return redo_.size(); }
+    void emptyUndoBuffer() { undo_.clear(); redo_.clear(); groupRemembered_ = false; collectSnapshots(); }
     // Rotate private storage without changing content, version, undo or source baseline.
     bool compactStorage(Progress &progress,std::string &error);
 private:

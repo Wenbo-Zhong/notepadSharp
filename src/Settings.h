@@ -32,6 +32,7 @@ struct ImportedShortcut {
     std::string macro;
     std::vector<std::string> keys; // Empty retires the original binding.
     std::string tool;
+    int nth = -1; // -1 is a Scintilla/macro/Run or legacy aggregate; menu slots are 0-based.
 };
 struct ContextMenuItem {
     int command = 0;
@@ -134,6 +135,9 @@ struct EditorSettings {
     bool wordCharsDefault = true, rightClickKeepsSelection = false, edgeBackground = false;
     std::string wordChars, edgeColumns;
     bool menuVisible = true;
+    bool shortTitleBar = false;
+    int leftDelimiter = '(',rightDelimiter = ')';
+    bool delimiterEntireDocument = false;
     int toolbarStyle = 0;
     std::vector<int> toolbarHidden;
     std::string toolbarIconDirectory;
@@ -170,6 +174,8 @@ inline constexpr BooleanPreference extendedBooleans[] = {
     {"tagAttributes",&EditorSettings::tagAttributes},{"tagNonHtml",&EditorSettings::tagNonHtml},
     {"wordCharsDefault",&EditorSettings::wordCharsDefault},{"rightClickKeepsSelection",&EditorSettings::rightClickKeepsSelection},
     {"edgeBackground",&EditorSettings::edgeBackground},{"menuVisible",&EditorSettings::menuVisible},
+    {"shortTitleBar",&EditorSettings::shortTitleBar},
+    {"delimiterEntireDocument",&EditorSettings::delimiterEntireDocument},
     {"tabVertical",&EditorSettings::tabVertical},{"tabMultiLine",&EditorSettings::tabMultiLine},
     {"tabReduced",&EditorSettings::tabReduced},{"tabInactiveButtons",&EditorSettings::tabInactiveButtons},
     {"tabPinButton",&EditorSettings::tabPinButton},{"tabOnlyPinnedButton",&EditorSettings::tabOnlyPinnedButton},
@@ -196,6 +202,8 @@ inline constexpr BooleanPreference extendedBooleans[] = {
     {"folderPreferDisk",&EditorSettings::folderPreferDisk}
 };
 inline constexpr IntegerPreference extendedIntegers[] = {
+    {"leftDelimiter",&EditorSettings::leftDelimiter,1,255},
+    {"rightDelimiter",&EditorSettings::rightDelimiter,1,255},
     {"openSaveDirectoryMode",&EditorSettings::openSaveDirectoryMode,0,2},
     {"dialogFontSize",&EditorSettings::dialogFontSize,0,65535},
     {"zoom2",&EditorSettings::zoom2,-10,100},

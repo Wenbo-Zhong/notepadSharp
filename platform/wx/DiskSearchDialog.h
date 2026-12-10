@@ -1,5 +1,6 @@
 #pragma once
 #include "DiskDocument.h"
+#include "LanguageWindow.h"
 #include <wx/wx.h>
 #include <wx/checkbox.h>
 #include <wx/listctrl.h>
@@ -12,12 +13,12 @@ struct DiskSearchRequest {
     bool inSelection = false;
     bool purge = true, markLine = false;
 };
-class DiskSearchDialog final : public wxDialog {
+class DiskSearchDialog final : public LanguageDialog {
     wxTextCtrl *pattern_,*replacement_;
     wxCheckBox *regex_,*matchCase_,*wholeWord_,*wrap_,*dotAll_,*unicode_,*extended_,*selection_;
     DiskSearchRequest request_;
 public:
-    DiskSearchDialog(wxWindow *parent,const DiskSearchRequest &initial) : wxDialog(parent,wxID_ANY,"全文查找与替换",
+    DiskSearchDialog(wxWindow *parent,const DiskSearchRequest &initial) : LanguageDialog(parent,wxID_ANY,"全文查找与替换",
         wxDefaultPosition,wxSize(680,300),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),request_(initial) {
         auto *root = new wxBoxSizer(wxVERTICAL);
         auto *grid = new wxFlexGridSizer(2,8,8); grid->AddGrowableCol(1);
@@ -70,7 +71,7 @@ public:
     }
 };
 
-class DiskSearchResults final : public wxDialog {
+class DiskSearchResults final : public LanguageDialog {
     class List final : public wxListCtrl {
         std::vector<DiskDocument::Match> matches_;
     public:
@@ -86,7 +87,7 @@ class DiskSearchResults final : public wxDialog {
     };
     List *list_;
 public:
-    DiskSearchResults(wxWindow *parent,const DiskDocument::SearchResult &result) : wxDialog(parent,wxID_ANY,"全文搜索结果",
+    DiskSearchResults(wxWindow *parent,const DiskDocument::SearchResult &result) : LanguageDialog(parent,wxID_ANY,"全文搜索结果",
         wxDefaultPosition,wxSize(620,450),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER) {
         auto *root = new wxBoxSizer(wxVERTICAL);
         root->Add(new wxStaticText(this,wxID_ANY,result.limited ?

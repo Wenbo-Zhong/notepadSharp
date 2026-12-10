@@ -33,6 +33,7 @@
 #include <wx/utils.h>
 #include <wx/stdpaths.h>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -78,6 +79,8 @@ struct TestHost : Host {
     SaveAllChoice allChoice = SaveAllChoice::Save;
     int saveAllQuestions = 0,savePathQuestions = 0,quitRequests = 0;
     std::string openPath, savePath, configPath, lastAlert, folder, encodingChoice, lastStatus, clipboard, lastCopy;
+    std::string renameTabName,lastSaveSuggestion;
+    bool acceptTabRename = false;
     std::vector<PagedSession> paged, restoredPaged;
     std::vector<PagedSession> pagedSessions(bool) override { return paged; }
     bool capturePagedArchive(std::vector<PagedSession> &states,std::string &) override {
@@ -121,7 +124,12 @@ struct TestHost : Host {
     void setTabTitle(int, const std::string &) override {}
     std::string promptDirectory() override { return folder; }
     std::string promptOpenPath() override { return openPath; }
-    std::string promptSavePath(const std::string &) override { ++savePathQuestions; return savePath; }
+    std::string promptSavePath(const std::string &suggested) override {
+        ++savePathQuestions; lastSaveSuggestion = suggested; return savePath;
+    }
+    bool promptRenameTab(const std::string &,std::string &name) override {
+        name = renameTabName; return acceptTabRename;
+    }
     SaveChoice askSave(const std::string &) override { return choice; }
     SaveAllChoice askSaveAll(size_t) override { ++saveAllQuestions; return allChoice; }
     void alert(const std::string &message) override { lastAlert = message; }
@@ -224,6 +232,7 @@ struct SharedViewHost final : TestHost {
 #include "ResultSearchTests.h"
 #include "RunDialogTests.h"
 #include "SixGapTests.h"
+#include "AdditionalParityTests.h"
 int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOnly = false,bool nativeLineOnly = false,
     bool syntaxOnly = false,bool displayOnly = false,bool limitsOnly = false,bool selectionOnly = false,bool sessionOnly = false,
     bool publicationOnly = false,bool udlOnly = false,bool symbolPanelOnly = false,bool extensionsOnly = false,bool mainTabsOnly = false,
@@ -233,12 +242,13 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
     bool directionOnly = false,bool changeHistoryOnly = false,bool bookmarksOnly = false,bool hiddenEditsOnly = false,
     bool diskOperationsOnly = false,bool visualWorkflowOnly = false,bool macroWorkflowOnly = false,bool dialogLanguageOnly = false,
     bool columnOnly = false,bool nativeLanguageOnly = false,bool gotoOnly = false,bool eolOnly = false,
-    bool macroRunnerOnly = false,bool resultSearchOnly = false,bool runDialogOnly = false,bool sixGapsOnly = false) {
+    bool macroRunnerOnly = false,bool resultSearchOnly = false,bool runDialogOnly = false,bool sixGapsOnly = false,
+    bool additionalParityOnly = false) {
     try {
         std::fprintf(stderr,"[editor-tests] base\n");
 #ifdef __APPLE__
-        const auto executable=std::filesystem::u8path(std::string(wxStandardPaths::Get().GetExecutablePath().utf8_string()));
-        const auto fontDirectory=executable.parent_path()/"notepadSharp.app"/"Contents"/"Resources"/"Fonts";
+        const auto executable=std::filesystem::u8path(NS_PARITY_APP_EXECUTABLE);
+        const auto fontDirectory=executable.parent_path().parent_path()/"Resources"/"Fonts";
         int registeredFonts=0;
         for (const auto &entry : std::filesystem::directory_iterator(fontDirectory)) {
             if (entry.path().extension()!=".ttf") continue;
@@ -417,6 +427,7 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
             }
         } cleanup{temp};
         if (sixGapsOnly) { runSixGapTests(temp); return 0; }
+        if (additionalParityOnly) { runAdditionalParityTests(temp); return 0; }
         if (macroWorkflowOnly) { runMacroWorkflowTests(temp,false); return 0; }
         if (visualWorkflowOnly) { runVisualWorkflowTests(temp); return 0; }
         if (directionOnly) { runViewParityTests(temp); std::puts("Native direction tests passed"); return 0; }
@@ -428,7 +439,11 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
         if (selectionParityOnly) { runSelectionParityTests(temp); std::puts("Selection parity tests passed"); return 0; }
         if (themeParityOnly) { runLanguageTests(temp); runThemeParityTests(temp); std::puts("Theme parity tests passed"); return 0; }
         if (editingParityOnly) { runEditingParityTests(temp); runEditHelpersTests(temp); std::puts("Editing parity tests passed"); return 0; }
-        if (panelsParityOnly) { runUtilityPanelParityTests(temp); std::puts("Utility panel parity tests passed"); return 0; }
+        if (panelsParityOnly) {
+            runLanguageCommentParityTests(temp);
+            runUtilityPanelParityTests(temp);
+            std::puts("Utility panel parity tests passed"); return 0;
+        }
         if (dialogLanguageOnly) { runDialogLanguageTests(temp); std::puts("Dialog language tests passed"); return 0; }
         if (columnOnly) { runColumnEditingTests(temp); return 0; }
         if (macroRunnerOnly) { runMacroRunnerTests(temp); return 0; }
@@ -1962,7 +1977,7 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
                     entry.GetKeyCode()=='K',"custom shortcut parses into correct command");
             require(!shortcutConflicts(commands,s),"distinct custom shortcut accepted");
             s.shortcuts[CmdFind]="Ctrl+S";
-            require(shortcutConflicts(commands,s),"custom shortcut conflict is rejected");
+            require(shortcutConflicts(commands,s),"custom shortcut conflict is reported");
             s.shortcuts[CmdFind]="";
             require(!shortcutConflicts(commands,s),"empty custom shortcut disables binding");
             wxKeyEvent key(wxEVT_KEY_DOWN); key.m_keyCode='F'; key.SetControlDown(true);
@@ -2074,6 +2089,7 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
         group("result-search",runResultSearchTests);
         group("run-dialog",runRunDialogTests);
         group("six-gaps",runSixGapTests);
+        group("additional-parity",runAdditionalParityTests);
         group("goto-position",[&](const std::filesystem::path &root) {
             wxFrame parent(nullptr,wxID_ANY,"Go To position acceptance"); parent.SetClientSize(1000,730); parent.Show();
             runGoToPositionTests(root,&parent,awaitDiskEditorFrame);
@@ -2147,8 +2163,19 @@ int main(int argc,char **argv) {
         std::fwrite("error\0tail\n",1,11,stderr);
         return 7;
     }
-    if (!wxEntryStart(argc,argv) || !wxTheApp->CallOnInit()) return 2;
-    const int result=runTests(argc > 1 && std::string(argv[1]) == "--disk-only",
+    int result=2;
+#ifdef __APPLE__
+    struct TestExitReport {
+        const char *path;
+        int &result;
+        ~TestExitReport() {
+            if (path && *path) std::ofstream(path) << result << '\n';
+        }
+    } report{std::getenv("NS_EDITOR_TEST_RESULT"),result};
+    if (report.path && *report.path) std::ofstream(std::string(report.path)+".pid") << wxGetProcessId() << '\n';
+#endif
+    if (!wxEntryStart(argc,argv) || !wxTheApp->CallOnInit()) return result;
+    result=runTests(argc > 1 && std::string(argv[1]) == "--disk-only",
         argc > 1 && std::string(argv[1]) == "--navigation-only",
         argc > 1 && std::string(argv[1]) == "--native-core-only",
         argc > 1 && std::string(argv[1]) == "--native-lines-only",
@@ -2191,7 +2218,8 @@ int main(int argc,char **argv) {
                argc > 1 && std::string(argv[1]) == "--macro-runner-only",
                argc > 1 && std::string(argv[1]) == "--result-search-only",
                argc > 1 && std::string(argv[1]) == "--run-dialog-only",
-               argc > 1 && std::string(argv[1]) == "--six-gaps-only");
+               argc > 1 && std::string(argv[1]) == "--six-gaps-only",
+               argc > 1 && std::string(argv[1]) == "--additional-parity-only");
     wxTheApp->OnExit();
     wxEntryCleanup();
     return result;

@@ -64,8 +64,6 @@ public:
                 e.Skip();
             });
         for (auto *view : {primary_, secondary_})
-            view->Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent &e) { if (!keyboardRouter_ || !keyboardRouter_(e)) e.Skip(); });
-        for (auto *view : {primary_, secondary_})
             view->Bind(wxEVT_STC_ZOOM,[this,view](wxStyledTextEvent &) {
                 if (updating_) return;
                 updating_ = true;
@@ -116,7 +114,18 @@ public:
         active_ = view;
         if (!sharedDocument_) map_->SetDocPointer(view->GetDocPointer());
     }
-    void setKeyboardRouter(std::function<bool(wxKeyEvent &)> router) { keyboardRouter_ = std::move(router); }
+    void setKeyboardRouter(std::function<bool(wxKeyEvent &)> router) {
+        if (!keyboardRouterInstalled_) {
+            // Install after the owning document has added its local handlers.
+            // User shortcuts and disabled defaults must run before those.
+            for (auto *view : {primary_,secondary_})
+                view->Bind(wxEVT_KEY_DOWN,[this](wxKeyEvent &e) {
+                    if (!keyboardRouter_ || !keyboardRouter_(e)) e.Skip();
+                });
+            keyboardRouterInstalled_ = true;
+        }
+        keyboardRouter_ = std::move(router);
+    }
     void focusEditor() { active_->SetFocus(); }
     void setDual(bool enabled, bool horizontal = false) {
         if (externalSecondary_) { externalHorizontal_ = horizontal; return; }
@@ -200,6 +209,7 @@ public:
 private:
     EditorBridge::Observer observer_;
     std::function<bool(wxKeyEvent &)> keyboardRouter_;
+    bool keyboardRouterInstalled_ = false;
     std::function<void(EditorBridge *)> activationRouter_;
     std::function<void(EditorBridge *)> focusObserver_;
     std::function<void(EditorBridge *)> scrollObserver_;

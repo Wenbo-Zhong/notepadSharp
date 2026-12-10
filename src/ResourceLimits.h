@@ -30,6 +30,7 @@ struct ResourceLimits {
     int udlLibraryMiB = 32;
     int ordinarySaveMiB = 256,recoverySnapshotMiB = 256,navigationExpressionKiB = 1024;
     int layoutLineMiB = 64,layoutDiskMiB = 8192;
+    int bookmarkRanges = 100000;
     static uint64_t mib(int value) { return static_cast<uint64_t>(value)*1024*1024; }
     static uint64_t kib(int value) { return static_cast<uint64_t>(value)*1024; }
 };
@@ -103,6 +104,7 @@ inline constexpr ResourceLimitField resourceLimitFields[] = {
     {"navigationExpressionKiB","函数列表单条表达式（KiB）",&ResourceLimits::navigationExpressionKiB,1,262144},
     {"layoutLineMiB","屏幕折行排版单行文本（MiB）",&ResourceLimits::layoutLineMiB,1,256},
     {"layoutDiskMiB","全文屏幕行与字形缓存磁盘（MiB）",&ResourceLimits::layoutDiskMiB,1,1048576},
+    {"bookmarkRanges","全文书签区间数",&ResourceLimits::bookmarkRanges,1,10000000},
 };
 inline bool validateResourceLimits(const ResourceLimits &value) {
     for (const auto &field : resourceLimitFields)

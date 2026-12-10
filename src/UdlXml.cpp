@@ -219,7 +219,7 @@ bool parseUdlXml(const std::string &bytes,std::vector<CustomLanguage> &languages
         result.push_back(std::move(l));
     }
     if (!validateCustomLanguages(result,limits)) {
-        error = "UDL 配置为空、冲突或超限；跨词关键字须有完整引号。现有语言库保持不变。"; return false;
+        error = "UDL 配置无效或超限；跨词关键字须有完整引号。现有语言库保持不变。"; return false;
     }
     languages = std::move(result); return true;
 }

@@ -146,12 +146,13 @@ bool validateSettings(const EditorSettings &s) {
     }
     if (styleBytes > ResourceLimits::mib(s.resources.themeMiB)) return false;
     for (const auto &[id, shortcut] : s.shortcuts)
-        if (id < 1 || id > 4000 || shortcut.size() > 80) return false;
+        if (id < 1 || id > CmdOriginalWindowTabLast || shortcut.size() > 80) return false;
     uint64_t used = 0;
     for (const auto &binding : s.importedShortcuts) {
         if ((bool(binding.command)+bool(binding.message)+!binding.macro.empty()+!binding.tool.empty()) != 1 ||
-            binding.command < 0 || binding.command > 4000 ||
-            (binding.message && !validImportedShortcutMessage(binding.message)) || binding.macro.size() > 200) return false;
+            binding.command < 0 || binding.command > CmdOriginalWindowTabLast ||
+            (binding.message && !validImportedShortcutMessage(binding.message)) || binding.macro.size() > 200 ||
+            binding.nth < -1 || binding.nth > 1 || (binding.nth >= 0 && !binding.command)) return false;
         if (binding.tool.find_first_of("\r\n\0",0,3) != std::string::npos) return false;
         used += sizeof(binding)+binding.macro.size()+binding.tool.size();
         for (const auto &key : binding.keys) {
@@ -162,7 +163,7 @@ bool validateSettings(const EditorSettings &s) {
     auto menus = s.contextMenu;
     menus.insert(menus.end(),s.tabContextMenu.begin(),s.tabContextMenu.end());
     for (const auto &item : menus) {
-        if (item.command < 0 || item.command > 4000 ||
+        if (item.command < 0 || item.command > CmdOriginalWindowTabLast ||
             (bool(item.command)+bool(item.message)+!item.tool.empty()) > 1 ||
             (item.message && !validImportedShortcutMessage(item.message)) ||
             item.label.find('\0') != std::string::npos || item.folder.find('\0') != std::string::npos ||
@@ -279,13 +280,15 @@ bool loadSettings(const std::string &path, EditorSettings &settings,bool *zoomSy
         for (auto &pair : c.customPairs) if (!(in >> std::quoted(pair.first) >> std::quoted(pair.second))) return false;
         in >> std::ws;
         if (!in.eof()) {
-            if (!(in >> feature >> count) || (feature != "ImportedConfiguration1" && feature != "ImportedConfiguration2") ||
+            if (!(in >> feature >> count) || (feature != "ImportedConfiguration1" && feature != "ImportedConfiguration2" &&
+                    feature != "ImportedConfiguration3") ||
                 count > ResourceLimits::mib(s.resources.sessionMetadataMiB)/sizeof(ImportedShortcut)) return false;
-            const bool tools = feature == "ImportedConfiguration2";
+            const bool tools = feature != "ImportedConfiguration1";
+            const bool slots = feature == "ImportedConfiguration3";
             for (size_t n = 0;n < count;++n) {
                 ImportedShortcut b; size_t keys;
                 if (!(in >> b.command >> b.message >> std::quoted(b.macro)) ||
-                    (tools && !(in >> std::quoted(b.tool))) || !(in >> keys) ||
+                    (tools && !(in >> std::quoted(b.tool))) || (slots && !(in >> b.nth)) || !(in >> keys) ||
                     keys > ResourceLimits::mib(s.resources.sessionMetadataMiB)/sizeof(std::string)) return false;
                 for (size_t k = 0;k < keys;++k) {
                     std::string key; if (!(in >> std::quoted(key))) return false; b.keys.push_back(std::move(key));
@@ -506,9 +509,10 @@ bool serializeSettings(const EditorSettings &s,std::string &bytes) {
     for (bool pair : c.pairs) out << ' ' << pair;
     for (const auto &pair : c.customPairs) out << ' ' << std::quoted(pair.first) << ' ' << std::quoted(pair.second);
     out << '\n';
-    out << "ImportedConfiguration2 " << s.importedShortcuts.size() << '\n';
+    out << "ImportedConfiguration3 " << s.importedShortcuts.size() << '\n';
     for (const auto &b : s.importedShortcuts) {
-        out << b.command << ' ' << b.message << ' ' << std::quoted(b.macro) << ' ' << std::quoted(b.tool) << ' ' << b.keys.size();
+        out << b.command << ' ' << b.message << ' ' << std::quoted(b.macro) << ' ' << std::quoted(b.tool) << ' ' <<
+            b.nth << ' ' << b.keys.size();
         for (const auto &key : b.keys) out << ' ' << std::quoted(key);
         out << '\n';
     }

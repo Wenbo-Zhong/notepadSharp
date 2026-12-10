@@ -146,7 +146,7 @@ public:
 };
 
 struct SwitcherDocument { int id = 0,group = 0; wxString label; };
-class DocumentSwitcherDialog final : public wxDialog {
+class DocumentSwitcherDialog final : public LanguageDialog {
     std::vector<SwitcherDocument> rows_;
     wxListBox *list_;
     std::function<void(int,int)> activate_;
@@ -154,7 +154,7 @@ class DocumentSwitcherDialog final : public wxDialog {
 public:
     DocumentSwitcherDialog(wxWindow *parent,std::vector<SwitcherDocument> rows,size_t current,bool backwards,
         std::function<void(int,int)> activate)
-        : wxDialog(parent,wxID_ANY,"切换文档",wxDefaultPosition,wxSize(560,360),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),
+        : LanguageDialog(parent,wxID_ANY,"切换文档",wxDefaultPosition,wxSize(560,360),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),
           rows_(std::move(rows)),activate_(std::move(activate)) {
         auto *root = new wxBoxSizer(wxVERTICAL);
         root->Add(new wxStaticText(this,wxID_ANY,"Tab / Shift+Tab 选择，松开 Ctrl（⌘）确认，Esc 取消"),0,wxALL,8);

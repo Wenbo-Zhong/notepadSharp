@@ -200,12 +200,16 @@ bool App::approveExternalReload(const std::string &path,bool dirty) {
     if (settings_.fileAutoReload && !dirty) return true;
     for (const auto &doc : docs_) if (doc.path == path) { onTabChanged(doc.id); break; }
     host_.focusSpecialFile(path);
-    return host_.askReloadExternal(
-        "磁盘文件已变化。是否重新载入？"+
-        std::string(dirty ? "\n当前未保存的修改将被丢弃。" : "")+"\n"+path);
+    return host_.askReloadExternal(nativeMessage(settings_,
+        dirty ? "DoReloadOrNotAndLooseChange" : "DoReloadOrNot","磁盘文件已变化",
+        "\"$STR_REPLACE$\"\n\n磁盘文件已变化。是否重新载入？"+
+        std::string(dirty ? "\n当前未保存的修改将被丢弃。" : ""),0,&path),dirty);
 }
-void App::reportExternalFileMissing(const std::string &path) {
-    host_.alert("文件已从磁盘移除或无法访问，编辑器内容仍保留。\n"+path);
+bool App::approveExternalFileRetention(const std::string &path) {
+    for (const auto &doc : docs_) if (doc.path == path) { onTabChanged(doc.id); break; }
+    host_.focusSpecialFile(path);
+    return host_.askKeepExternalFile(nativeMessage(settings_,"DoCloseOrNot","保留已不存在的文件",
+        "文件“$STR_REPLACE$”已不存在。\n是否在编辑器中保留此文件？",0,&path));
 }
 void App::pollFiles() {
     if (pollingFiles_ || restoring_ || macroRecording())
@@ -242,12 +246,14 @@ void App::pollFiles() {
             if (!doc->diskKnown)
                 continue;
             doc->diskKnown = false;
+            doc->deferredReload = false;
             doc->modified = true; touchTitles();
             if (doc->monitoring) {
                 doc->monitoring = false;
                 applyReadOnly(*doc);
             }
-            reportExternalFileMissing(doc->path);
+            const auto path = doc->path;
+            if (!approveExternalFileRetention(path)) closeDocument(id,false);
             continue;
         }
         const bool dirty = !doc->deferredReload && (doc->modified || sendTo(id,SCI_GETMODIFY));

@@ -4,6 +4,7 @@
 #include "ILexer.h"
 #include "AtomicFile.h"
 #include "UdlRulesDialog.h"
+#include "NativeMessageDialog.h"
 #include <wx/wx.h>
 #include <wx/filedlg.h>
 #include <wx/scrolwin.h>
@@ -17,7 +18,7 @@
 
 namespace ExtensionUI {
 inline std::string value(const wxString &s) { const auto b = s.ToUTF8(); return b.data() ? std::string(b.data(),b.length()) : std::string(); }
-inline void error(wxWindow *parent,const std::string &s) { wxMessageBox(wxString::FromUTF8(s),"扩展",wxOK|wxICON_ERROR,parent); }
+inline void error(wxWindow *parent,const std::string &s) { showInterfaceMessage(parent,wxString::FromUTF8(s),"扩展",wxOK|wxICON_ERROR); }
 }
 class CustomLanguagesPanel final : public LanguagePanel {
     App &app_;
@@ -37,7 +38,18 @@ class CustomLanguagesPanel final : public LanguagePanel {
         std::ostringstream out; writeCustomLanguages(out,languages,app_.settings().resources); return out.str();
     }
     void message(const wxString &text) { status_->SetLabel(text); Layout(); }
-    bool publish(const std::vector<CustomLanguage> &candidate) {
+    void fileResult(bool udl,bool importing,bool success,const std::string &detail = {}) {
+        if (!success && !detail.empty()) message(wxString::FromUTF8(detail));
+        if (udl) {
+            const auto key = importing ? (success ? "UDL_importSuccessful" : "UDL_importFails") :
+                (success ? "UDL_exportSuccessful" : "UDL_exportFails");
+            showNativeMessage(this,nativeMessage(app_.settings(),key,"自定义语言",
+                importing ? (success ? "导入成功。" : "导入失败。") : (success ? "导出成功。" : "导出失败。")),
+                wxOK|(success ? wxICON_INFORMATION : wxICON_WARNING));
+        } else if (!success) ExtensionUI::error(this,detail.empty() ? "语言库操作失败。" : detail);
+    }
+    bool publish(const std::vector<CustomLanguage> &candidate,
+            const std::string &previousName = {},const std::string &newName = {}) {
         if (revision_ != app_.customLanguageRevision()) {
             message("语言库已在其它入口改变；当前输入已保留。请先撤销未生效修改，再重新编辑。"); return false;
         }
@@ -46,7 +58,7 @@ class CustomLanguagesPanel final : public LanguagePanel {
             message("尚未生效：请检查名称、扩展名、配对分隔符、24 个色值及语言库资源预算。"); return false;
         }
         const auto library = snapshot(stored(candidate)),temporary = snapshot({candidate.front()});
-        if (library != librarySnapshot_ && !app_.setCustomLanguages(stored(candidate))) {
+        if (library != librarySnapshot_ && !app_.setCustomLanguages(stored(candidate),previousName,newName)) {
             message("保存失败，输入已保留。请检查语言目录后重试。"); return false;
         }
         // The ephemeral template was validated above and has no file publication.
@@ -131,8 +143,16 @@ class CustomLanguagesPanel final : public LanguagePanel {
         editTimer_.Stop();
         if (!dirty_) { synchronize(); return true; }
         auto candidate = languages_; auto l = language();
+        if (selected_ > 0 && l.name != languages_[selected_].name &&
+            std::any_of(languages_.begin()+1,languages_.end(),[&](const auto &existing) { return existing.name==l.name; })) {
+            showNativeMessage(this,nativeMessage(app_.settings(),"UDLNewNameError","自定义语言错误",
+                "此名称已被其它语言使用，请输入另一个名称。"),wxOK|wxICON_ERROR);
+            return false;
+        }
+        const auto previousName = selected_ > 0 && l.name != languages_[selected_].name ?
+            languages_[selected_].name : std::string{};
         candidate.at(static_cast<size_t>(selected_)) = l;
-        if (!publish(candidate)) return false;
+        if (!publish(candidate,previousName,previousName.empty() ? std::string{} : l.name)) return false;
         if (selected_ > 0) list_->SetString(selected_,wxString::FromUTF8(l.name));
         render(l); return true;
     }
@@ -146,12 +166,19 @@ public:
         if (dirty_ && !discardDraft) return;
         if (!discardDraft && revision_ == app_.customLanguageRevision()) return;
         editTimer_.Stop(); dirty_ = false;
-        const auto name = languages_.empty() || selected_ == 0 ? std::string() : languages_[selected_].name;
+        const auto previous = languages_.empty() || selected_ == 0 ? CustomLanguage{} : languages_[selected_];
+        size_t occurrence=0;
+        for (int i=1;i<selected_;++i)
+            if (languages_[i].name==previous.name && languages_[i].sourceFile==previous.sourceFile) ++occurrence;
         languages_ = app_.customLanguages(); languages_.insert(languages_.begin(),app_.customLanguageTemplate());
         revision_ = app_.customLanguageRevision();
         librarySnapshot_ = snapshot(stored(languages_)); templateSnapshot_ = snapshot({languages_.front()});
         int index = 0;
-        for (size_t i = 1;i < languages_.size();++i) if (languages_[i].name == name) index = static_cast<int>(i);
+        for (size_t i = 1;i < languages_.size();++i) {
+            if (languages_[i].name!=previous.name || languages_[i].sourceFile!=previous.sourceFile) continue;
+            if (occurrence) { --occurrence; continue; }
+            index=static_cast<int>(i); break;
+        }
         refresh(index); message("有效修改会自动应用到预览和打开的文档。");
     }
     CustomLanguagesPanel(wxWindow *parent,App &app,std::function<void()> close = {},std::function<void()> dock = {})
@@ -227,12 +254,16 @@ public:
                 else if (action == "删除") {
                     if (!update()) return;
                     if (selected_ > 0) {
+                        if (showNativeMessage(this,nativeMessage(app_.settings(),"UDLRemoveCurrentLang",
+                            "删除当前语言","确定删除当前语言吗？"),wxYES_NO) != wxID_YES) return;
+                        const auto previous = selected_-1;
+                        const auto removedName = languages_[selected_].name;
                         auto candidate = languages_; candidate.erase(candidate.begin()+selected_);
-                        if (publish(candidate)) refresh(0);
+                        if (publish(candidate,removedName,customLanguageTemplateKey)) refresh(previous);
                     }
                 }
                 else if (action == "重新载入目录") {
-                    if (wxMessageBox("丢弃此窗口尚未保存的语言修改，并重新读取配置目录？","重新载入语言",wxYES_NO|wxNO_DEFAULT,this) != wxYES) return;
+                    if (showInterfaceMessage(this,"丢弃此窗口尚未保存的语言修改，并重新读取配置目录？","重新载入语言",wxYES_NO|wxNO_DEFAULT) != wxID_YES) return;
                     std::string error;
                     if (!app_.reloadCustomLanguages(error)) { ExtensionUI::error(this,error); return; }
                     synchronize(true);
@@ -241,23 +272,37 @@ public:
                     if (!update()) return;
                     const bool udl = action.find("UDL") != std::string::npos;
                     const bool importing = action == "导入" || action == "导入 UDL XML";
-                    wxFileDialog d(this,importing ? "导入语言库" : "导出语言库",{},udl ? "languages.xml" : "languages.nsu",
+                    if (udl && !importing && selected_ == 0) {
+                        showNativeMessage(this,nativeMessage(app_.settings(),"UDL_saveBeforeImport","自定义语言",
+                            "导出前，请点击“新建”将临时模板保存为命名语言。"));
+                        return;
+                    }
+                    LanguageWindow<wxFileDialog> d(this,importing ? "导入语言库" : "导出语言库",{},udl ? "languages.xml" : "languages.nsu",
                         udl ? "Notepad++ UDL XML|*.xml" : "NotepadSharp 语言库|*.nsu",importing ? wxFD_OPEN|wxFD_FILE_MUST_EXIST : wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
+                    d.SetLayoutDirection(GetLayoutDirection());
                     if (d.ShowModal() != wxID_OK) return;
                     std::string error;
                     if (importing) {
                         std::vector<CustomLanguage> imported;
                         if (udl ? importUdlXml(ExtensionUI::value(d.GetPath()),imported,error,app_.settings().resources) : loadCustomLanguages(ExtensionUI::value(d.GetPath()),imported,app_.settings().resources)) {
+                            if (udl && imported.empty()) {
+                                fileResult(true,true,false,"文件中没有可导入的语言定义。"); return;
+                            }
                             auto merged = languages_;
                             for (auto &language : imported) { language.sourceFile.clear(); merged.push_back(std::move(language)); }
                             if (!validateCustomLanguages(stored(merged),app_.settings().resources)) {
-                                ExtensionUI::error(this,"导入语言与现有名称重复、配置无效或超过语言库资源预算。"); return;
+                                fileResult(udl,true,false,"导入语言配置无效或超过语言库资源预算。"); return;
                             }
-                            if (publish(merged)) refresh(0);
-                        } else ExtensionUI::error(this,error.empty() ? "语言库无效。" : error);
+                            const auto selection = selected_;
+                            const auto success = publish(merged);
+                            if (success) refresh(selection);
+                            fileResult(udl,true,success);
+                        } else fileResult(udl,true,false,error.empty() ? "语言库无效。" : error);
+                    } else {
+                        const auto success = udl ? exportUdlXml(ExtensionUI::value(d.GetPath()),{languages_[selected_]},error,app_.settings().resources) :
+                            saveCustomLanguages(ExtensionUI::value(d.GetPath()),stored(languages_),app_.settings().resources);
+                        fileResult(udl,false,success,error.empty() && !success ? "语言库导出失败。" : error);
                     }
-                    else if (udl ? !exportUdlXml(ExtensionUI::value(d.GetPath()),stored(languages_),error,app_.settings().resources) : !saveCustomLanguages(ExtensionUI::value(d.GetPath()),stored(languages_),app_.settings().resources))
-                        ExtensionUI::error(this,error.empty() ? "语言库导出失败。" : error);
                 }
             });
         }

@@ -3,6 +3,7 @@
 #include "ScintillaMessages.h"
 #include "AtomicFile.h"
 #include "CommandTrust.h"
+#include "ConfigurationPublication.h"
 #include "TextEncoding.h"
 #include "CodeIntelligence.h"
 #include "BundledApis.h"
@@ -205,6 +206,8 @@ bool validMacroName(const std::string &name) {
 }
 } // namespace
 bool App::macroHostCommand(Command command) {
+    if (command >= CmdOriginalWindowTabBase && command <= CmdOriginalWindowTabLast) return true;
+    if (command >= CmdFocusProjectPanel1 && command <= CmdFocusDocumentList) return true;
     if (command >= CmdTab1 && command <= CmdTabBackward) return true;
     if (command >= CmdBrowserFirefox && command <= CmdBrowserIE) return true;
     switch (command) {
@@ -613,14 +616,30 @@ std::vector<std::string> App::macroNames() const {
     return names;
 }
 bool App::persistMacroLibrary(const std::vector<NamedMacro> &library) {
-    if (stateLock_ == -1) return false;
-    if (!macroLibrary_.empty() && !verifyMacroLibrary()) return false;
-    std::string bytes;
-    if (!serializeMacroLibrary(library,settings_.resources,bytes)) return false;
     std::string error;
+    const bool saved = publishMacroLibrary(library,nullptr,error);
+    if (!saved && !error.empty()) host_.alert(error);
+    return saved;
+}
+bool App::publishMacroLibrary(const std::vector<NamedMacro> &library,const EditorSettings *candidate,std::string &error) {
+    error.clear();
+    if (!canWriteState()) { error = "当前实例不能保存宏。"; return false; }
+    if (!macroLibrary_.empty() && !verifyMacroLibrary()) { error = "请先确认现有宏配置。"; return false; }
+    const auto &limits = candidate ? candidate->resources : settings_.resources;
+    std::string bytes,approval;
+    if (!serializeMacroLibrary(library,limits,bytes)) { error = "宏库超过资源预算。"; return false; }
     const auto path = (std::filesystem::u8path(host_.stateDirectory())/"macros.nsl").u8string();
-    if (!writeFileAtomic(path,bytes,error) || !CommandTrust::approve(path,bytes,error)) {
-        host_.alert(error); return false;
+    ConfigurationPublication publication,receipt;
+    if (!CommandTrust::approvalRecord(bytes,approval,error) ||
+        !publication.prepare(path,bytes,ResourceLimits::mib(limits.macroLibraryMiB),error) ||
+        !receipt.prepare(path+".hmac",approval,256,error)) return false;
+    if (!publication.publish(error) || !receipt.publish(error) ||
+        !CommandTrust::verify(path,CommandTrust::signature(bytes),bytes.size()+1,error) ||
+        (candidate && !saveSettingsChecked(*candidate,error))) {
+        std::string failure;
+        if (!receipt.rollback(failure)) error += "\n宏确认记录回滚失败："+failure;
+        if (!publication.rollback(failure)) error += "\n宏配置回滚失败："+failure;
+        return false;
     }
     macroLibrarySignature_ = CommandTrust::signature(bytes); return true;
 }
@@ -648,6 +667,7 @@ void App::loadMacroLibrary() {
     std::string bytes,error; std::vector<NamedMacro> library;
     if (!readFileBounded(path.u8string(),budget,bytes,error) || !parseMacroLibrary(bytes,library)) { fail(); return; }
     macroLibrary_ = std::move(library); macroLibrarySignature_ = CommandTrust::signature(bytes);
+    host_.macroLibraryChanged();
 }
 bool App::parseMacroLibrary(const std::string &bytes,std::vector<NamedMacro> &result) const {
     const auto budget = ResourceLimits::mib(settings_.resources.macroLibraryMiB);
@@ -685,7 +705,8 @@ bool App::approveMacroLibrary(std::string &error,const std::string *reviewedByte
     if (reviewedBytes && bytes != *reviewedBytes) { error = "宏库已发生变化，请重新核对。"; return false; }
     if (!parseMacroLibrary(bytes,library)) { error = "宏库格式无效，未确认，原配置保留。"; return false; }
     if (!CommandTrust::approve(path.u8string(),bytes,error)) return false;
-    macroLibrary_ = std::move(library); macroLibrarySignature_ = CommandTrust::signature(bytes); return true;
+    macroLibrary_ = std::move(library); macroLibrarySignature_ = CommandTrust::signature(bytes);
+    host_.macroLibraryChanged(); return true;
 }
 bool App::saveNamedMacro(const std::string &name) {
     stopMacro();
@@ -709,7 +730,30 @@ bool App::saveNamedMacro(const std::string &name,const std::vector<MacroStep> &s
     auto it = std::find_if(library.begin(),library.end(),[&](const auto &m) { return m.name == name; });
     if (it == library.end()) library.push_back({name,steps}); else it->steps = steps;
     if (!persistMacroLibrary(library)) return false;
-    macroLibrary_ = std::move(library); return true;
+    macroLibrary_ = std::move(library); host_.macroLibraryChanged(); return true;
+}
+bool App::saveNamedMacroShortcut(const std::string &name,const std::string &key,std::string &error) {
+    error.clear();
+    stopMacro();
+    if (!canWriteState()) { error = "当前实例不能保存宏。"; return false; }
+    if (!validMacroName(name) || macro_.empty() || !validateMacroSteps(macro_,settings_.resources)) {
+        error = "请检查宏名称、录制内容和资源预算。"; return false;
+    }
+    auto library = macroLibrary_;
+    const auto found = std::find_if(library.begin(),library.end(),[&](const auto &m) { return m.name == name; });
+    if (found == library.end()) library.push_back({name,macro_}); else found->steps = macro_;
+    auto candidate = settings();
+    candidate.importedShortcuts.erase(std::remove_if(candidate.importedShortcuts.begin(),candidate.importedShortcuts.end(),
+        [&](const auto &binding) { return binding.macro == name; }),candidate.importedShortcuts.end());
+    if (!key.empty()) {
+        ImportedShortcut binding; binding.macro = name; binding.keys = {key};
+        candidate.importedShortcuts.push_back(std::move(binding));
+    }
+    if (!validateSettings(candidate)) { error = "快捷键或设置超过资源预算。"; return false; }
+    if (!publishMacroLibrary(library,&candidate,error)) return false;
+    macroLibrary_ = std::move(library);
+    host_.macroLibraryChanged();
+    return true;
 }
 bool App::namedMacro(const std::string &name,std::vector<MacroStep> &steps) const {
     const auto it = std::find_if(macroLibrary_.begin(),macroLibrary_.end(),[&](const auto &m) { return m.name == name; });
@@ -726,8 +770,17 @@ bool App::runNamedMacro(const std::string &name, int repetitions) {
 bool App::deleteNamedMacro(const std::string &name) {
     auto library = macroLibrary_;
     library.erase(std::remove_if(library.begin(),library.end(),[&](const auto &m) { return m.name == name; }),library.end());
-    if (library.size() == macroLibrary_.size() || !persistMacroLibrary(library)) return false;
-    macroLibrary_ = std::move(library); return true;
+    if (library.size() == macroLibrary_.size()) return false;
+    auto candidate = settings();
+    candidate.importedShortcuts.erase(std::remove_if(candidate.importedShortcuts.begin(),candidate.importedShortcuts.end(),
+        [&](const auto &binding) { return binding.macro == name; }),candidate.importedShortcuts.end());
+    std::string error;
+    const auto *updated = candidate.importedShortcuts.size() == settings_.importedShortcuts.size() ? nullptr : &candidate;
+    if (!publishMacroLibrary(library,updated,error)) {
+        if (!error.empty()) host_.alert(error);
+        return false;
+    }
+    macroLibrary_ = std::move(library); host_.macroLibraryChanged(); return true;
 }
 void App::completeWord(bool automatic) {
     beginCompletion(false,automatic);
@@ -822,7 +875,7 @@ void App::beginCompletion(bool callTip,bool automatic,int sourceMode) {
     }
     if (!callTip && completionPrefix_.empty()) { send(SCI_AUTOCCANCEL); return; }
     callTipDoc_ = doc->id; callTipCaret_ = caret; callTipRevision_ = doc->revision;
-    const auto suffix = std::filesystem::u8path(doc->path).extension().u8string();
+    const auto suffix = std::filesystem::u8path(documentIdentity(*doc)).extension().u8string();
     completionCapture_ = std::make_unique<OrdinaryCompletionCapture>(send(SCI_GETLENGTH),suffix,error);
     completionDeadline_ = std::chrono::steady_clock::now()+std::chrono::milliseconds(settings_.resources.completionTimeMs);
     if (!error.empty()) { completionCapture_.reset(); host_.findFeedback(error); return; }

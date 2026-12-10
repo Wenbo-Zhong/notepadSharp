@@ -108,6 +108,8 @@ Windows 新快捷键：Ctrl+Shift+S 全部保存，Ctrl+Shift+W 全部关闭，C
 
 运行 `ctest --test-dir build --output-on-failure`（Visual Studio 加 `-C Release`）。测试使用真实 Scintilla 编辑器、AUI 标签和搜索对话框，覆盖文本变换、撤销、正则、宏、编码、会话和外部修改保护。Linux 无桌面环境时可使用 `xvfb-run -a ctest --test-dir build --output-on-failure`。每轮实际执行平台与结果见对齐记录；Windows/Linux 自动化入口见 `.github/workflows/desktop.yml`，不以 macOS 结果替代三端系统验收。
 
+macOS 的编辑器测试由 CTest 自动启动 `editor_tests.app` 并读取真实测试退出码，确保菜单和侧栏能获得系统焦点。单独运行某项仍使用 CTest，例如 `ctest --test-dir build -R '^utility_panel_parity_core$' --output-on-failure`。
+
 代码职责、共享 UI 库和后续重构边界见 [代码结构说明](docs/code-structure.md)。应用和编辑器回归共用 `notepadsharp_ui`，测试不再直接包含应用入口源码。
 
 ## 会话、恢复与跨文档搜索

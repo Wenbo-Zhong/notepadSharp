@@ -1,6 +1,7 @@
 #pragma once
 #include "StreamArtifacts.h"
 #include "DialogLanguage.h"
+#include "NativeMessageDialog.h"
 #include <wx/wx.h>
 #include <wx/clipbrd.h>
 #include <wx/progdlg.h>
@@ -15,14 +16,14 @@ inline StreamArtifacts::Hash chooseHash(wxWindow *parent,bool &accepted) {
     for (auto algorithm : {StreamArtifacts::Hash::Sha256,StreamArtifacts::Hash::Md5,StreamArtifacts::Hash::Sha1,
                            StreamArtifacts::Hash::Sha3,StreamArtifacts::Hash::Crc32,StreamArtifacts::Hash::Sha512})
         choices.Add(StreamArtifacts::hashName(algorithm));
-    wxSingleChoiceDialog dialog(parent,"选择哈希算法；文件哈希包含编码、BOM 和二进制字节。","全文文件哈希",choices);
+    LanguageWindow<wxSingleChoiceDialog> dialog(parent,"选择哈希算法；文件哈希包含编码、BOM 和二进制字节。","全文文件哈希",choices);
     accepted = dialog.ShowModal() == wxID_OK;
     const StreamArtifacts::Hash algorithms[] = {StreamArtifacts::Hash::Sha256,StreamArtifacts::Hash::Md5,
         StreamArtifacts::Hash::Sha1,StreamArtifacts::Hash::Sha3,StreamArtifacts::Hash::Crc32,StreamArtifacts::Hash::Sha512};
     return accepted ? algorithms[dialog.GetSelection()] : StreamArtifacts::Hash::Sha256;
 }
 inline void showHash(wxWindow *parent,StreamArtifacts::Hash algorithm,const std::string &source,const std::string &value) {
-    wxDialog dialog(parent,wxID_ANY,"文件哈希",wxDefaultPosition,wxSize(650,250),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
+    LanguageDialog dialog(parent,wxID_ANY,"文件哈希",wxDefaultPosition,wxSize(650,250),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
     auto *root = new wxBoxSizer(wxVERTICAL);
     root->Add(new wxStaticText(&dialog,wxID_ANY,wxString::FromUTF8(source)),0,wxALL|wxEXPAND,12);
     root->Add(new wxStaticText(&dialog,wxID_ANY,StreamArtifacts::hashName(algorithm)),0,wxLEFT|wxRIGHT,12);
@@ -190,7 +191,7 @@ public:
             wxFileDialog dialog(this,"选择要计算哈希的文件",{},{},"所有文件|*",wxFD_OPEN|wxFD_FILE_MUST_EXIST|wxFD_MULTIPLE);
             if (dialog.ShowModal() != wxID_OK) return;
             wxArrayString files; dialog.GetPaths(files); std::string error;
-            if (!loadFiles(files,error)) wxMessageBox(wxString::FromUTF8(error),"文件哈希",wxOK|wxICON_ERROR,this);
+            if (!loadFiles(files,error)) showInterfaceMessage(this,wxString::FromUTF8(error),"文件哈希",wxOK|wxICON_ERROR);
         });
         copy->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
             if (wxTheClipboard->Open()) { wxTheClipboard->SetData(new wxTextDataObject(output->GetValue())); wxTheClipboard->Close(); }

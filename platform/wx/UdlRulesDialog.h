@@ -1,6 +1,7 @@
 #pragma once
 #include "CustomLanguages.h"
 #include "DialogLanguage.h"
+#include "NativeMessageDialog.h"
 #include <wx/wx.h>
 #include <wx/notebook.h>
 #include <wx/scrolwin.h>
@@ -183,16 +184,16 @@ public:
         language_.label(FindWindow(wxID_CANCEL),"UserDefine/StylerDialog",2);
         language_.apply(this,settings);
         styles_->Bind(wxEVT_CHOICE,[this](wxCommandEvent &e) {
-            if (!saveStyle()) { styles_->SetSelection(selectedStyle_); wxMessageBox("色值须为六位 RGB 或 -。","自定义语言",wxOK|wxICON_ERROR,this); return; }
+            if (!saveStyle()) { styles_->SetSelection(selectedStyle_); showInterfaceMessage(this,"色值须为六位 RGB 或 -。","自定义语言",wxOK|wxICON_ERROR); return; }
             loadStyle(e.GetSelection());
         });
         Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
-            if (!saveStyle()) { wxMessageBox("色值须为六位 RGB 或 -。","自定义语言",wxOK|wxICON_ERROR,this); return; }
+            if (!saveStyle()) { showInterfaceMessage(this,"色值须为六位 RGB 或 -。","自定义语言",wxOK|wxICON_ERROR); return; }
             for (const auto &f : fields_) *f.second = UdlUI::text(f.first->GetValue());
             for (size_t i = 0; i < 8; ++i) candidate_.keywordPrefixes[i] = prefixes_[i]->GetValue();
             candidate_.pureLineComment = pure_->GetSelection(); candidate_.decimalSeparator = decimal_->GetSelection();
             candidate_.foldComments = foldComments_->GetValue(); candidate_.foldCompact = compact_->GetValue(); candidate_.separateLineStyle = separate_->GetValue();
-            if (!validateCustomLanguages({candidate_})) { wxMessageBox("请检查配对分支、字体、字段长度和规则。","自定义语言",wxOK|wxICON_ERROR,this); return; }
+            if (!validateCustomLanguages({candidate_})) { showInterfaceMessage(this,"请检查配对分支、字体、字段长度和规则。","自定义语言",wxOK|wxICON_ERROR); return; }
             EndModal(wxID_OK);
         },wxID_OK);
         CentreOnParent();

@@ -1,5 +1,9 @@
 #pragma once
+#include "UdlFileDialogTests.h"
+#include "UdlDuplicateImportTests.h"
 inline void runUdlTests(const std::filesystem::path &temp) {
+    runUdlDuplicateImportTests(temp);
+    runUdlFileDialogTests(temp);
     {
         TestHost host; App app(host); host.observer = &app; app.start();
         const auto token = [](char kind,int branch) { return std::string("[")+kind+std::to_string(1000+branch)+"]"; };
@@ -187,8 +191,8 @@ inline void runUdlTests(const std::filesystem::path &temp) {
         }
         UdlRulesDialog dialog(host.parent,loaded[0]);
         wxTheApp->CallAfter([&] {
-            auto *foreground = dynamic_cast<wxCheckBox *>(dialog.FindWindowByName("启用前景色"));
-            auto *background = dynamic_cast<wxCheckBox *>(dialog.FindWindowByName("启用背景色"));
+            auto *foreground = dynamic_cast<wxCheckBox *>(dialog.FindWindow("启用前景色"));
+            auto *background = dynamic_cast<wxCheckBox *>(dialog.FindWindow("启用背景色"));
             require(foreground && background,"actual UDL style dialog exposes independent color switches");
             foreground->SetValue(false); background->SetValue(false);
             wxCommandEvent ok(wxEVT_BUTTON,wxID_OK); dialog.GetEventHandler()->ProcessEvent(ok);
@@ -403,8 +407,8 @@ inline void runUdlTests(const std::filesystem::path &temp) {
     h.sci(SCI_COLOURISE,second,second+1);
     require(!(h.sci(SCI_GETFOLDLEVEL,3)&SC_FOLDLEVELHEADERFLAG),"editing following line removes previous comment fold header");
     UdlRulesDialog dialog(h.parent,l);
-    require(dialog.GetSizer() && dialog.FindWindowByName("数字前缀 2（允许额外字符 1）") &&
-        dialog.FindWindowByName("分隔符 8 结束"),"advanced rules expose real editable numeric and delimiter controls");
+    require(dialog.GetSizer() && dialog.FindWindow("数字前缀 2（允许额外字符 1）") &&
+        dialog.FindWindow("分隔符 8 结束"),"advanced rules expose real editable numeric and delimiter controls");
     auto invalid = l; invalid.nesting[4] = 0x8000000;
     require(!validateCustomLanguages({invalid}),"unknown UDL nesting bits rejected");
     l.foldComments = false; l.extraKeywords[0] = "\"long phrase\" 'same line'";

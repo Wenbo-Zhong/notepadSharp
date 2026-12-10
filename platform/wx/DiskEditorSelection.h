@@ -313,7 +313,8 @@ inline void DiskEditorFrame::publishSelections(DiskSelections selection,bool scr
         renderSelection();
         if (scroll) editor_->send(SCI_SCROLLCARET);
         else { editor_->send(SCI_SETFIRSTVISIBLELINE,firstLine); editor_->send(SCI_SETXOFFSET,xOffset); }
-        SetStatusText(DiskEditorUI::wide("全文多选："+std::to_string(selection.ranges.size())+" 处"));
+        if (selection.ranges.size() > 1)
+            SetStatusText(DiskEditorUI::wide("全文多选："+std::to_string(selection.ranges.size())+" 处"));
     };
     if (pageVersion_ == document_->version() && (!scroll || (main.caret >= page_.begin && main.caret <= page_.end))) publish();
     else {
@@ -1277,7 +1278,7 @@ inline void DiskEditorFrame::createSelectionMenu(wxMenuBar *bar) {
     action("交换当前行与上一行",[this] { nativeNavigation(SCI_LINETRANSPOSE); });
     action("反转所选行（保留换行符）",[this] { nativeNavigation(SCI_LINEREVERSE); });
     action("选择字节范围…",[this] {
-        wxTextEntryDialog dialog(this,"输入起始:结束字节（结束不包含在选区内）","全文选区","0:"+std::to_string(document_->size()));
+        LanguageWindow<wxTextEntryDialog> dialog(this,"输入起始:结束字节（结束不包含在选区内）","全文选区","0:"+std::to_string(document_->size()));
         if (dialog.ShowModal() != wxID_OK) return;
         const auto text = DiskEditorUI::utf8(dialog.GetValue());
         const auto colon = text.find(':');

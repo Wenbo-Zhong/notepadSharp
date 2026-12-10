@@ -23,12 +23,14 @@ bool expand(const std::string &source,const ToolContext &context,std::string &re
             size_t maximum,bool original = false) {
     const auto path = std::filesystem::u8path(context.file),app = std::filesystem::u8path(context.appPath);
     const auto dir = context.file.empty() ? context.workspace : path.parent_path().u8string();
+    const auto buffer = std::filesystem::u8path(context.file.empty() ? context.bufferName : context.file);
     const std::map<std::string,std::string> values = {
         {"file",context.file},{"dir",dir},{"name",path.filename().u8string()},{"stem",path.stem().u8string()},
         {"workspace",context.workspace},{"selection",context.selection},
         {"line",std::to_string(context.line)},{"column",std::to_string(context.column)},
-        {"FULL_CURRENT_PATH",context.file},{"CURRENT_DIRECTORY",dir},{"FILE_NAME",path.filename().u8string()},
-        {"NAME_PART",path.stem().u8string()},{"EXT_PART",path.extension().u8string()},
+        {"FULL_CURRENT_PATH",buffer.u8string()},{"CURRENT_DIRECTORY",buffer.parent_path().u8string()},
+        {"FILE_NAME",buffer.filename().u8string()},{"NAME_PART",buffer.stem().u8string()},
+        {"EXT_PART",buffer.extension().u8string()},
         {"CURRENT_WORD",context.selection.empty() ? context.word : context.selection},{"CURRENT_LINESTR",context.lineText},
         {"CURRENT_LINE",std::to_string(context.line ? context.line-1 : 0)},
         {"CURRENT_COLUMN",std::to_string(context.column ? context.column-1 : 0)},
@@ -69,8 +71,7 @@ bool expand(const std::string &source,const ToolContext &context,std::string &re
                 (context.selection.empty() && context.wordTooLarge))) || (key == "CURRENT_LINESTR" && context.lineTooLarge)) {
                 error = "当前单词或行超过工具输入预算，请在设置中调整。"; return false;
               }
-              if (context.file.empty() && (key == "file" || key == "name" || key == "stem" ||
-                key == "FULL_CURRENT_PATH" || key == "FILE_NAME" || key == "NAME_PART" || key == "EXT_PART")) {
+              if (context.file.empty() && (key == "file" || key == "name" || key == "stem")) {
                 error = "此工具需要先保存当前文件。"; return false;
               }
               if (key == "workspace" && context.workspace.empty()) { error = "此工具需要先打开文件夹工作区。"; return false; }

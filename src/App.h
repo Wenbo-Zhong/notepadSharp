@@ -151,8 +151,13 @@ enum Command : int {
     CmdValidateCommands,
     CmdOpenAllRecentFiles, CmdClearRecentFiles,
     CmdManageExternalTools,
+    CmdFocusProjectPanel1, CmdFocusProjectPanel2, CmdFocusProjectPanel3,
+    CmdFocusSidebar, CmdFocusFunctionList, CmdFocusDocumentList,
+    CmdWorkspaceNew, CmdWorkspaceReload, CmdWorkspaceSaveAs, CmdWorkspaceSaveCopy,
+    CmdProjectAddDirectory, CmdProjectModifyFilePath,
     CmdOriginalEncodingBase = 3000,
-    CmdOriginalWindowTabBase = 4000
+    CmdOriginalWindowTabBase = 4000,
+    CmdOriginalWindowTabLast = CmdOriginalWindowTabBase+39
 };
 
 enum class SaveChoice { Save, Discard, Cancel };
@@ -276,6 +281,7 @@ public:
     virtual void setTabTitle(int doc, const std::string &title) = 0;
     virtual void setTabDecoration(int, bool, int) {}
     virtual void settingsChanged(const EditorSettings &) {}
+    virtual void customLanguageReassigned(const std::string &,const std::string &) {}
     virtual void alertMessage(const NativeMessage &message) { alert(message.body); }
     virtual void captureViewPreferences(EditorSettings &) const {}
     virtual void initializeEditorZoom(int doc,const EditorSettings &settings);
@@ -297,6 +303,7 @@ public:
     virtual bool openSpecialFile(const std::string &) { return false; }
     virtual void focusSpecialFile(const std::string &) {}
     virtual bool hasSpecialEditors() const { return false; }
+    virtual std::vector<DocumentInfo> specialDocuments() const { return {}; }
     virtual bool restorePagedVersion(const VersionHistory &,const HistoryEntry &,std::string &) { return false; }
     virtual std::vector<PagedSession> pagedSessions(bool) { return {}; }
     virtual void restorePagedSessions(const std::vector<PagedSession> &) {}
@@ -323,9 +330,14 @@ public:
     virtual std::string promptDirectory() { return {}; }
     virtual std::string promptEncoding(const std::string &, bool) { return {}; }
     virtual std::string promptSavePath(const std::string &suggested) = 0;
+    virtual std::string promptSavePath(const std::string &suggested,int) { return promptSavePath(suggested); }
+    virtual bool promptRenameTab(const std::string &,std::string &) { return false; }
     virtual std::string promptOpenSessionPath() { return promptOpenPath(); }
     virtual std::string promptSaveSessionPath(const std::string &suggested) { return promptSavePath(suggested); }
     virtual SaveChoice askSave(const std::string &name) = 0;
+    virtual SaveChoice askReloadDocument(const NativeMessage &,const std::string &name) { return askSave(name); }
+    virtual bool askEncodingSave(const NativeMessage &,const std::string &name) { return askSave(name) == SaveChoice::Save; }
+    virtual bool askEncodingLoss(const NativeMessage &) { return true; }
     virtual SaveAllChoice askSaveAll(size_t) { return SaveAllChoice::Save; }
     virtual bool saveAllEditors() { return false; }
     virtual bool askDeleteFile(const std::string &) { return false; }
@@ -355,6 +367,7 @@ public:
     virtual bool navigateSearchResults(bool) { return false; }
     virtual void searchProgress(const std::string &, bool) {}
     virtual bool macroProgress(size_t, bool) { return true; }
+    virtual bool selectionProgress(uint64_t,bool) { return true; }
     virtual bool showMacroRunner(const std::vector<std::string> &,bool,
         const std::function<std::string(const MacroRunRequest &)> &) { return false; }
     // A paged host supplies stable document IDs and completes asynchronous work
@@ -362,6 +375,7 @@ public:
     virtual int specialMacroTarget(uint64_t &,uint64_t &) const { return 0; }
     virtual bool specialMacroLines(uint64_t &,uint64_t &,std::string &) { return false; }
     virtual void macroRecordingChanged(bool) {}
+    virtual void macroLibraryChanged() {}
     virtual void beginSpecialMacro(int) {}
     virtual void endSpecialMacros() {}
     virtual bool executeSpecialMacroStep(const MacroStep &,std::string &) { return false; }
@@ -378,6 +392,11 @@ public:
     }
     virtual int promptNumber(const std::string &, int initial, int maximum) { return promptGoto(initial, maximum); }
     virtual std::string promptText(const std::string &, const std::string & = {}) { return {}; }
+    virtual void promptMacroSave(const std::function<bool(const std::string &,const std::string &,std::string &)> &save) {
+        const auto name = promptText("保存当前宏（同名会更新）");
+        std::string error;
+        if (!name.empty() && !save(name,{},error)) alert(error);
+    }
     virtual int chooseItem(const std::string &, const std::vector<std::string> &) { return -1; }
     virtual ColumnRequest promptColumn() { return {}; }
     virtual std::string clipboardText() { return {}; }
@@ -394,7 +413,10 @@ public:
     virtual int defaultEol() const = 0;
     virtual std::string stateDirectory() const { return {}; }
     virtual bool askReloadExternal(const std::string &message) { alert(message); return false; }
+    virtual bool askReloadExternal(const NativeMessage &message,bool) { return askReloadExternal(message.body); }
+    virtual bool askKeepExternalFile(const NativeMessage &message) { alertMessage(message); return true; }
     virtual bool askOverwriteExternal(const std::string &message) { alert(message); return false; }
+    virtual bool askOverwriteExternal(const NativeMessage &message) { return askOverwriteExternal(message.body); }
     virtual void setFullScreen(bool) {}
     virtual void showCharacterPanel() {}
     virtual void showClipboardHistory() {}
@@ -443,6 +465,9 @@ public:
     const std::vector<std::string> &recentFiles() const { return recentFiles_; }
     std::vector<std::string> documentNames() const;
     std::vector<DocumentInfo> documents() const;
+    std::string documentBufferName(int id) const {
+        const auto *doc = findDoc(id); return doc ? bufferName(*doc) : std::string();
+    }
     int activeDocument() const;
     std::string activeText();
     std::string activeSelection(uint64_t maxBytes = 0);
@@ -460,8 +485,7 @@ public:
         if (validSearchHistory(history)) searchHistory_ = history;
     }
     SyntaxConfiguration documentSyntax(int id) {
-        const auto *doc = findDoc(id);
-        return doc ? syntaxForPath(doc->path,doc->language,doc->customLanguage) : SyntaxConfiguration{};
+        return syntaxForDocument(id);
     }
     void performFind(const FindRequest &request);
     void findSelection(bool backwards,bool temporary);
@@ -470,7 +494,10 @@ public:
     bool macroSearchBusy() const { return folderMacro_; }
     const std::string &macroSearchError() const { return folderMacroError_; }
     const std::vector<CustomLanguage> &customLanguages() const { return customLanguages_; }
-    bool setCustomLanguages(const std::vector<CustomLanguage> &languages);
+    // Explicit rename/removal remaps documents using that UDL only after successful publication.
+    // A removal uses customLanguageTemplateKey as the replacement; bulk imports do not infer changes.
+    bool setCustomLanguages(const std::vector<CustomLanguage> &languages,
+        const std::string &previousName = {},const std::string &newName = {});
     bool reloadCustomLanguages(std::string &error);
     const CustomLanguage &customLanguageTemplate() const { return customLanguageTemplate_; }
     uint64_t customLanguageRevision() const { return customLanguageRevision_; }
@@ -485,6 +512,8 @@ public:
     bool gotoOffsetMode() const { return gotoOffsetMode_; }
     void rememberGotoOffsetMode(bool offset) { gotoOffsetMode_ = offset; }
     bool renameActiveFile(const std::string &path);
+    bool renameActiveTab(const std::string &name);
+    bool validateTabName(const std::string &name,std::string &trimmed);
     bool deleteActiveFile();
     bool setTabColor(int color);
     EditorSettings settings() const;
@@ -497,6 +526,7 @@ public:
     std::vector<std::string> macroNames() const;
     bool saveNamedMacro(const std::string &name);
     bool saveNamedMacro(const std::string &name,const std::vector<MacroStep> &steps);
+    bool saveNamedMacroShortcut(const std::string &name,const std::string &key,std::string &error);
     bool namedMacro(const std::string &name,std::vector<MacroStep> &steps) const;
     bool runNamedMacro(const std::string &name, int repetitions = 1);
     bool deleteNamedMacro(const std::string &name);
@@ -543,7 +573,7 @@ public:
     int fontWeight() const { return fontWeight_; }
     bool macroRecording() const { return recordingDoc_ != 0; }
     bool approveExternalReload(const std::string &path,bool dirty);
-    void reportExternalFileMissing(const std::string &path);
+    bool approveExternalFileRetention(const std::string &path);
     bool macroPlaying() const { return playingMacro_; }
     bool hasRecordedMacro() const { return !macro_.empty(); }
     const std::vector<MacroStep> &recordedMacro() const { return macro_; }
@@ -579,6 +609,8 @@ private:
         int changeHistorySetting = 1;
         int id = 0;
         std::string path;
+        std::string bufferName;
+        bool tabRenamed = false;
         bool modified = false;
         bool pinned = false;
         int tabColor = -1;
@@ -586,6 +618,7 @@ private:
         std::string syntaxLanguage, navigationLanguage;
         std::string keywords;
         int language = -1;
+        bool languageFromMenu = false;
         std::string customLanguage;
         bool monitoring = false, monitorReadOnly = false;
         bool userReadOnly = false, fileReadOnly = false;
@@ -642,6 +675,7 @@ private:
     std::vector<MacroStep> macro_;
     int recordingDoc_ = 0;
     bool playingMacro_ = false;
+    bool selectingDelimiter_ = false;
     std::string macroPlaybackError_;
     bool folderMacro_ = false;
     bool folderMacroCancelled_ = false;
@@ -653,6 +687,7 @@ private:
     bool recordSearch(const FindRequest &query);
     void appendMacroStep(MacroStep step);
     bool persistMacroLibrary(const std::vector<NamedMacro> &library);
+    bool publishMacroLibrary(const std::vector<NamedMacro> &library,const EditorSettings *candidate,std::string &error);
     bool serializeMacroLibrary(const std::vector<NamedMacro> &library,const ResourceLimits &limits,std::string &bytes) const;
     void loadMacroLibrary();
     bool parseMacroLibrary(const std::string &bytes,std::vector<NamedMacro> &library) const;
@@ -721,6 +756,7 @@ private:
         const std::string &outputEncoding = {},bool goEnd = false);
     bool changeEncoding(int doc,const std::string &encoding);
     bool changeEncodingMode(int doc,const std::string &encoding);
+    bool approveCharsetChange(int doc);
     std::vector<std::string> recentFiles_, closedFiles_;
     bool pollingFiles_ = false;
     void rememberFile(const std::string &path);
@@ -765,6 +801,7 @@ private:
     void commentSelection(Command command);
     Doc *active();
     Doc *findDoc(int id);
+    const Doc *findDoc(int id) const;
     intptr_t send(unsigned msg, uintptr_t w = 0, intptr_t l = 0);
     intptr_t sendTo(int doc, unsigned msg, uintptr_t w = 0, intptr_t l = 0);
     void configure(Doc &doc);
@@ -776,6 +813,7 @@ private:
     bool save(Doc &doc, bool forceDialog);
     bool confirmClose(Doc &doc);
     void closeActive();
+    void closeDocument(int id,bool confirm);
     bool findBounds(intptr_t &low, intptr_t &high);
     void countMatches();
     bool editingSearch_ = false;
@@ -784,6 +822,9 @@ private:
     void findAgain(bool forward);
     intptr_t replaceAll(bool quiet = false);
     std::string displayName(const Doc &doc) const;
+    std::string bufferName(const Doc &doc) const;
+    std::string documentIdentity(const Doc &doc) const;
+    std::string nextUntitledName() const;
 };
 
 struct ExtraCommand { Command command; const char *label; };

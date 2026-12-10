@@ -32,7 +32,8 @@ public:
     void ConfigureFolders(const std::function<std::vector<WorkspaceProject>()> &projects,
                           const std::function<void(const FolderRequest &)> &perform,
                           const std::function<std::string()> &directory);
-    void ShowFolder(const FindRequest &seed,bool replaceMode,bool projectMode,size_t project = SIZE_MAX,size_t panel = SIZE_MAX);
+    void ShowFolder(const FindRequest &seed,bool replaceMode,bool projectMode,size_t project = SIZE_MAX,size_t panel = SIZE_MAX,
+        const std::string &directory = {});
 private:
     bool parametersOnly_;
     bool initialized_ = false;

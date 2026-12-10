@@ -1,4 +1,5 @@
 #include "SearchDialog.h"
+#include "NativeDirectoryDialog.h"
 #include "WxStrings.h"
 #include "FolderLimitsDialog.h"
 #include <wx/combobox.h>
@@ -64,10 +65,12 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
         directory_ = new wxComboBox(directoryRow_,wxID_ANY); directory_->SetName("search_directory");
         row->Add(directory_,1,wxEXPAND);
         auto *browse = new wxButton(directoryRow_,wxID_ANY,"浏览…"); row->Add(browse,0,wxLEFT,6);
+        browse->SetName("search_browse");
         directoryRow_->SetSizer(row); folder->Add(directoryRow_,0,wxEXPAND|wxBOTTOM,6);
         browse->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
-            wxDirDialog dialog(this,"选择搜索目录",directory_->GetValue());
-            if (dialog.ShowModal() == wxID_OK) directory_->SetValue(dialog.GetPath());
+            const auto path = chooseNativeDirectory(this,languageSettings_,
+                nativeMiscString(languageSettings_,"find-in-files-select-folder","选择搜索目录"),U(directory_->GetValue()));
+            if (!path.empty()) directory_->SetValue(W(path));
         });
         projectPanelRow_ = new wxPanel(folderOptions_);
         auto *panelFlags = new wxBoxSizer(wxHORIZONTAL);
@@ -86,6 +89,9 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
         exclude_ = new wxTextCtrl(folderOptions_,wxID_ANY,".git/**;node_modules/**"); exclude_->SetName("search_exclude");
         auto *filterLabel = new wxStaticText(folderOptions_,wxID_ANY,"过滤器（空格/分号分隔）");
         language_.label(filterLabel,"Find",1654); fields->Add(filterLabel,0,wxALIGN_CENTER_VERTICAL); fields->Add(include_,1,wxEXPAND);
+        for (auto *control : std::vector<wxWindow *>{filterLabel,include_})
+            language_.tooltip(control,"find-in-files-filter-tip",
+                "示例：*.cpp *.h；!*.exe 排除文件，!\\tests 排除目录，!+\\log* 递归排除目录。");
         fields->Add(new wxStaticText(folderOptions_,wxID_ANY,"排除（相对路径）"),0,wxALIGN_CENTER_VERTICAL); fields->Add(exclude_,1,wxEXPAND);
         encoding_ = new wxChoice(folderOptions_,wxID_ANY); encoding_->Append("自动检测");
         for (const auto &name : TextEncoding::choices()) encoding_->Append(W(name));
@@ -120,7 +126,9 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
         purge_ = new wxCheckBox(this,wxID_ANY,"先清除旧标记");
         twoButtons_->SetName("search_two_buttons"); regexBackward_->SetName("search_regex_backward");
         markLine_->SetName("search_mark_line"); purge_->SetName("search_purge");
-        language_.label(twoButtons_,"Find",1724); language_.label(markLine_,"Find",1616);
+        language_.misc(twoButtons_,"two-find-buttons-tip");
+        language_.tooltip(twoButtons_,"two-find-buttons-tip","2 find buttons mode");
+        language_.label(markLine_,"Find",1616);
         language_.label(purge_,"Find",1618);
         for (auto *control : {twoButtons_,regexBackward_,markLine_,purge_})
             extra->Add(control,0,wxALL,4);
@@ -137,6 +145,7 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
         for(auto a:acts) {
             auto *button = new wxButton(this,a.tag,W(a.name)); actions->Add(button,1,wxEXPAND);
             if (resources[a.tag-1] >= 0) language_.label(button,"Find",resources[a.tag-1]);
+            if (a.tag==1) language_.tooltip(button,"shift-change-direction-tip","按 Shift+Enter 反向查找。");
         }
         root->Add(actions,0,wxEXPAND|wxALL,8);
         auto *appearance = new wxBoxSizer(wxHORIZONTAL);
@@ -286,12 +295,14 @@ void SearchFrame::ConfigureFolders(const std::function<std::vector<WorkspaceProj
                                   const std::function<std::string()> &directory) {
     getProjects_ = projects; folderPerform_ = perform; getDirectory_ = directory;
 }
-void SearchFrame::ShowFolder(const FindRequest &seed,bool replaceMode,bool projectMode,size_t project,size_t panel) {
+void SearchFrame::ShowFolder(const FindRequest &seed,bool replaceMode,bool projectMode,size_t project,size_t panel,
+    const std::string &directory) {
     if (projectMode && panel < 3) {
         for (size_t n = 0;n < 3;++n) projectPanels_[n]->SetValue(n == panel);
         StoreOptions();
     }
     ShowFor(seed,replaceMode,perform_);
+    if (!directory.empty()) directory_->SetValue(W(directory));
     for (size_t i = 0; i < projectData_.size(); ++i) {
         projects_->Check(i,project == SIZE_MAX || i == project);
     }

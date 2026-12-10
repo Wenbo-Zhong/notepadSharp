@@ -72,7 +72,7 @@ bool editDiskBookmarks(DiskDocument &document,Command command,LineBookmarks &boo
             return false;
         }
     }
-    LineBookmarks next;
+    LineBookmarks next(bookmarks.rangeLimit());
     const auto size = document.size();
     auto write = [&](const FileByteSink &sink,std::string &failure) {
         uint64_t pendingBegin = 0,pendingEnd = 0;

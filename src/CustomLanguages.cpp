@@ -47,7 +47,6 @@ bool validateCustomLanguages(const std::vector<CustomLanguage> &languages,const 
     const auto budget = ResourceLimits::mib(limits.udlLibraryMiB);
     if (languages.size() > budget/sizeof(CustomLanguage)) return false;
     uint64_t used = languages.size()*sizeof(CustomLanguage);
-    std::set<std::string> names;
     for (const auto &l : languages) {
         for (const auto *s : {&l.name,&l.extensions,&l.keywords,&l.keywords2,&l.operators,&l.lineComment,
             &l.blockOpen,&l.blockClose,&l.quotes,&l.foldOpen,&l.foldMiddle,&l.foldClose,&l.lineComments,
@@ -60,7 +59,9 @@ bool validateCustomLanguages(const std::vector<CustomLanguage> &languages,const 
         if (used > budget) return false;
         // Original XML stores names as strings. Its dialog accepts 63 UTF-16
         // units, which can exceed 128 UTF-8 bytes. Use the library budget.
-        if (l.name.empty() || !valid(l.name,budget) || !names.insert(l.name).second ||
+        // Imported UDLs can share names. The original name lookup chooses the
+        // first definition; only interactive creation/renaming rejects a clash.
+        if (l.name.empty() || !valid(l.name,budget) ||
             !valid(l.extensions,1024) || !valid(l.keywords,32768) || !valid(l.keywords2,32768) ||
             !valid(l.operators,256) || !valid(l.lineComment,16) || !delimiterFields(budget,l.blockOpen,l.blockClose) ||
             !valid(l.quotes,4) || l.quotes.find_first_not_of("\"'`") != std::string::npos ||

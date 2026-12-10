@@ -1,6 +1,7 @@
 #pragma once
 #include "App.h"
 #include "DialogTranslations.h"
+#include "LanguageWindow.h"
 #include "Navigator.h"
 #include "BundledFunctions.h"
 #include "FunctionRuleStore.h"
@@ -19,13 +20,13 @@
 #include <functional>
 #include <set>
 
-class WorkspacePanel final : public wxPanel {
+class WorkspacePanel final : public LanguagePanel {
 public:
     WorkspacePanel(wxWindow *parent, std::function<void(const std::string &)> open,
                    std::function<void(int)> select, std::function<void(size_t)> jump,
                    std::function<void(const std::string &)> feedback,
                    std::function<void()> changed = {})
-        : wxPanel(parent), open_(std::move(open)), select_(std::move(select)),
+        : LanguagePanel(parent), open_(std::move(open)), select_(std::move(select)),
           jump_(std::move(jump)), feedback_(std::move(feedback)), changed_(std::move(changed)) {
         SetMinSize(wxSize(240, -1));
         tree_ = new wxTreeCtrl(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTR_HAS_BUTTONS | wxTR_LINES_AT_ROOT);
@@ -78,18 +79,9 @@ public:
         });
         tree_->Bind(wxEVT_TREE_ITEM_RIGHT_CLICK, [this](wxTreeEvent &e) {
             tree_->SelectItem(e.GetItem());
-            auto *data = static_cast<Entry *>(tree_->GetItemData(e.GetItem()));
             wxMenu menu;
-            menu.Append(CmdProjectNew,"新建项目…");
-            if (data && data->project < workspace_.projects().size()) {
-                menu.Append(CmdProjectRename,"重命名项目…");
-                menu.Append(CmdProjectAddRoot,"添加目录…");
-                menu.Append(CmdFindInProject,"搜索项目…");
-                if (data->root < workspace_.projects()[data->project].roots.size())
-                    menu.Append(CmdProjectRemoveRoot,"移除这个目录");
-                menu.Append(CmdProjectRemove,"移除项目");
-            }
-            menu.AppendSeparator(); menu.Append(CmdWorkspaceSave,"保存工作区…"); menu.Append(CmdWorkspaceImport,"导入工作区…");
+            buildProjectMenu(menu);
+            menu.Bind(wxEVT_MENU,[this](wxCommandEvent &event) { dispatchProjectCommand(event.GetId()); });
             PopupMenu(&menu);
         });
         documents_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent &e) {
@@ -146,6 +138,38 @@ public:
         auto *data = item.IsOk() ? static_cast<Entry *>(tree_->GetItemData(item)) : nullptr;
         return data ? data->root : SIZE_MAX;
     }
+    void dispatchProjectCommand(int command) {
+        wxCommandEvent event(wxEVT_MENU,command); event.SetEventObject(this);
+        GetEventHandler()->ProcessEvent(event);
+    }
+    void buildProjectMenu(wxMenu &menu) const {
+        const auto item = tree_->GetSelection();
+        const auto *data = item.IsOk() ? static_cast<Entry *>(tree_->GetItemData(item)) : nullptr;
+        const auto append = [&](int command,const char *path,int original,const char *fallback) {
+            menu.Append(command,wxString::FromUTF8(dialogItem(paletteSettings_,path,original,fallback)));
+        };
+        append(CmdProjectNew,"Panels/ProjectManager/Menus/WorkspaceMenu",3121,"新建项目…");
+        if (data && data->project < workspace_.projects().size()) {
+            append(CmdProjectRename,"Panels/ProjectManager/Menus/ProjectMenu",3111,"重命名项目…");
+            append(CmdProjectAddRoot,"Panels/FolderAsWorkspace/Menu",3513,"添加目录…");
+            append(CmdFindInProject,"Panels/FolderAsWorkspace/Menu",3517,"在此目录查找…");
+            if (data->root < workspace_.projects()[data->project].roots.size())
+                append(CmdProjectRemoveRoot,"Panels/FolderAsWorkspace/Menu",3511,"移除这个目录");
+            append(CmdProjectRemove,"Panels/ProjectManager/Menus/ProjectMenu",3114,"移除项目");
+        }
+        menu.AppendSeparator();
+        append(CmdWorkspaceSave,"Panels/ProjectManager/Menus/WorkspaceMenu",3125,"保存工作区…");
+        append(CmdWorkspaceImport,"Panels/ProjectManager/Menus/WorkspaceMenu",3123,"导入工作区…");
+    }
+    std::string selectedDirectory() const {
+        const auto item = tree_->GetSelection();
+        const auto *data = item.IsOk() ? static_cast<Entry *>(tree_->GetItemData(item)) : nullptr;
+        if (!data) return {};
+        if (data->kind == Kind::File) return data->path.parent_path().u8string();
+        if (data->kind == Kind::Directory) return data->path.u8string();
+        return data->project < workspace_.projects().size() && !workspace_.projects()[data->project].roots.empty() ?
+            workspace_.projects()[data->project].roots.front() : std::string{};
+    }
     bool addProject(const std::string &name) { std::string error; return update(workspace_.addProject(name,error),error); }
     bool renameProject(size_t index,const std::string &name) { std::string error; return update(workspace_.renameProject(index,name,error),error); }
     bool removeProject(size_t index) { return update(workspace_.removeProject(index),"请选择项目。"); }
@@ -177,6 +201,9 @@ public:
     }
     void configureLists(const EditorSettings &settings) {
         paletteSettings_ = settings;
+        if (tree_->GetRootItem().IsOk()) tree_->SetItemText(tree_->GetRootItem(),wxString::FromUTF8(
+            dialogAttribute(settings,"Panels/ProjectManager/WorkspaceRootName","name","工作区")));
+        SetLayoutDirection(nativeInterfaceRightToLeft(settings) ? wxLayout_RightToLeft : wxLayout_LeftToRight);
         const bool changed = showExt_ != settings.documentExtColumn || showPath_ != settings.documentPathColumn ||
             extWidth_ != settings.documentExtWidth || pathWidth_ != settings.documentPathWidth ||
             documents_->GetColumnCount() == 0;
@@ -389,7 +416,9 @@ private:
     }
     void renderProjects() {
         tree_->DeleteAllItems(); folder_.clear();
-        const auto top = tree_->AddRoot("工作区",-1,-1,new Entry({},Kind::Workspace));
+        const auto top = tree_->AddRoot(wxString::FromUTF8(
+            dialogAttribute(paletteSettings_,"Panels/ProjectManager/WorkspaceRootName","name","工作区")),
+            -1,-1,new Entry({},Kind::Workspace));
         for (size_t i = 0; i < workspace_.projects().size(); ++i) {
             const auto &p = workspace_.projects()[i];
             const auto item = tree_->AppendItem(top,wxString::FromUTF8(p.name),-1,-1,new Entry({},Kind::Project,i));

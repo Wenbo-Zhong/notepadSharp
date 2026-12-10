@@ -1,8 +1,10 @@
 #pragma once
 #include "Settings.h"
 #include "ShortcutCommand.h"
+#include "Shortcuts.h"
 #include "NppImport.h"
 #include "DialogLanguage.h"
+#include "NativeMessageDialog.h"
 #include "NppCommands.h"
 #include "NppMenus.h"
 #include "Toolbar.h"
@@ -22,57 +24,6 @@
 #include <functional>
 #include <limits>
 #include <tuple>
-
-inline std::vector<wxString> shortcutKeys(const ShortcutCommand &command,const EditorSettings &s) {
-    const ImportedShortcut *binding = command.importedIndex < s.importedShortcuts.size() ? &s.importedShortcuts[command.importedIndex] : nullptr;
-    if (!binding) for (const auto &b : s.importedShortcuts) if (b.command == command.id) { binding = &b; break; }
-    if (binding) { std::vector<wxString> keys; for (const auto &k : binding->keys) keys.push_back(wxString::FromUTF8(k)); return keys; }
-    const auto it = s.shortcuts.find(command.id);
-    return {it == s.shortcuts.end() ? command.defaultKey : wxString::FromUTF8(it->second)};
-}
-inline bool shortcutEntry(const wxString &key, int id, wxAcceleratorEntry &entry) {
-    if (key.empty() || !entry.FromString(key)) return false;
-    entry.Set(entry.GetFlags(), entry.GetKeyCode(), id);
-    return true;
-}
-inline bool shortcutConflicts(const std::vector<ShortcutCommand> &commands, const EditorSettings &s) {
-    std::map<std::pair<int, int>,int> used;
-    for (const auto &command : commands) {
-      for (const auto &key : shortcutKeys(command,s)) {
-        if (key.empty()) continue;
-        wxAcceleratorEntry entry;
-        if (!shortcutEntry(key, command.id, entry)) return true;
-        const auto found = used.emplace(std::make_pair(entry.GetFlags(),entry.GetKeyCode()),command.id);
-        if (!found.second && found.first->second != command.id) return true;
-      }
-    }
-    return false;
-}
-inline bool routeEditorShortcut(const std::vector<ShortcutCommand> &commands, const EditorSettings &s,
-                                wxKeyEvent &event, const std::function<void(int)> &perform) {
-    int flags = 0;
-    if (event.ControlDown()) flags |= wxACCEL_CTRL;
-    if (event.AltDown()) flags |= wxACCEL_ALT;
-    if (event.ShiftDown()) flags |= wxACCEL_SHIFT;
-#ifdef __WXOSX__
-    if (event.RawControlDown()) flags |= wxACCEL_RAW_CTRL;
-#endif
-    auto matches = [&](const wxString &key, int id) {
-        wxAcceleratorEntry entry;
-        return shortcutEntry(key,id,entry) && entry.GetFlags()==flags && entry.GetKeyCode()==event.GetKeyCode();
-    };
-    for (const auto &command : commands) {
-        for (const auto &key : shortcutKeys(command,s))
-            if (matches(key,command.id)) { perform(command.id); return true; }
-    }
-    // Retired bindings must also be suppressed in Scintilla's built-in keymap.
-    for (const auto &command : commands) {
-        if (s.shortcuts.count(command.id) && matches(command.defaultKey,command.id)) return true;
-        if (command.importedIndex < s.importedShortcuts.size())
-            for (const auto &key : command.retiredKeys) if (matches(key,command.id)) return true;
-    }
-    return false;
-}
 
 class SettingsDialog final : public LanguageDialog {
 public:
@@ -99,6 +50,9 @@ public:
         auto *dialogFont = new wxTextCtrl(general,wxID_ANY,wxString::FromUTF8(settings.dialogFontFace));
         dialogFont->SetName("dialog_font_face"); add("对话框字体（留空使用系统字体）",dialogFont);
         extraTexts_.push_back({dialogFont,&EditorSettings::dialogFontFace});
+        auto *shortTitle = new wxCheckBox(general,wxID_ANY,"标题栏只显示文件名");
+        shortTitle->SetName("short_title_bar"); shortTitle->SetValue(settings.shortTitleBar);
+        add("窗口标题",shortTitle); viewChecks_.push_back({shortTitle,&EditorSettings::shortTitleBar});
         auto *dialogSize = new wxSpinCtrl(general,wxID_ANY,{},wxDefaultPosition,wxDefaultSize,
             wxSP_ARROW_KEYS,0,65535,settings.dialogFontSize);
         dialogSize->SetName("dialog_font_size"); add("对话框字号（0 使用系统字号）",dialogSize);
@@ -129,7 +83,7 @@ public:
             if (d.ShowModal() != wxID_OK) return;
             auto candidate = result(); std::string error;
             if (!importTheme(std::string(d.GetPath().utf8_string()),candidate,error)) {
-                wxMessageBox(wxString::FromUTF8(error),"主题",wxOK|wxICON_ERROR,this); return;
+                showInterfaceMessage(this,wxString::FromUTF8(error),"主题",wxOK|wxICON_ERROR); return;
             }
             settings_ = std::move(candidate); theme_->SetStringSelection(wxString::FromUTF8(settings_.theme)); renderStyles();
         });
@@ -138,7 +92,7 @@ public:
             if (d.ShowModal() != wxID_OK) return;
             std::string error;
             if (!exportTheme(std::string(d.GetPath().utf8_string()),result(),error))
-                wxMessageBox(wxString::FromUTF8(error),"主题",wxOK|wxICON_ERROR,this);
+                showInterfaceMessage(this,wxString::FromUTF8(error),"主题",wxOK|wxICON_ERROR);
         });
         theme_->Bind(wxEVT_CHOICE,[this](wxCommandEvent &) {
             settings_.importedThemeName.clear(); settings_.caretColour = settings_.selectionColour = -1;
@@ -380,6 +334,18 @@ public:
             auto *control = new wxTextCtrl(visual,wxID_ANY,wxString::FromUTF8(settings.*(entry.second)));
             visualAdd(entry.first,control); extraTexts_.push_back({control,entry.second});
         }
+        for (const auto &[name,member] : std::vector<std::pair<const char *,int EditorSettings::*>>{
+                {"delimiter_open",&EditorSettings::leftDelimiter},{"delimiter_close",&EditorSettings::rightDelimiter}}) {
+            auto *control = new wxTextCtrl(visual,wxID_ANY,wxString(wxUniChar(settings.*member)));
+            control->SetName(name); control->SetMaxLength(1);
+            visualAdd(member == &EditorSettings::leftDelimiter ? "Ctrl 双击：左分隔符" : "Ctrl 双击：右分隔符",control);
+            delimiterTexts_.push_back({control,member});
+        }
+        auto *entireDelimiter = new wxCheckBox(visual,wxID_ANY,"Ctrl 双击允许跨行选择");
+        entireDelimiter->SetName("delimiter_entire_document");
+        entireDelimiter->SetValue(settings.delimiterEntireDocument);
+        visualAdd("",entireDelimiter);
+        viewChecks_.push_back({entireDelimiter,&EditorSettings::delimiterEntireDocument});
         auto *translate = new wxButton(visual,wxID_ANY,"导入原版 nativeLang XML…");
         visualAdd("界面语言",translate); translate->SetName("import_interface_language");
         translate->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
@@ -387,7 +353,7 @@ public:
             if (dialog.ShowModal() != wxID_OK) return;
             auto candidate = result(); std::string error;
             if (!readNppConfiguration(std::string(dialog.GetPath().utf8_string()),candidate,error))
-                wxMessageBox(wxString::FromUTF8(error),"界面语言",wxOK|wxICON_ERROR,this);
+                showInterfaceMessage(this,wxString::FromUTF8(error),"界面语言",wxOK|wxICON_ERROR);
             else { settings_ = std::move(candidate); dialogLanguage_.apply(this,settings_); }
         });
         auto *visualSizer = new wxBoxSizer(wxVERTICAL); visualSizer->Add(visualGrid,0,wxEXPAND|wxALL,16);
@@ -427,7 +393,7 @@ public:
             if (dialog.ShowModal() != wxID_OK) return;
             auto candidate = result(); std::string error;
             if (!readNppConfiguration(std::string(dialog.GetPath().utf8_string()),candidate,error))
-                wxMessageBox(wxString::FromUTF8(error),"工具栏配置",wxOK|wxICON_ERROR,this);
+                showInterfaceMessage(this,wxString::FromUTF8(error),"工具栏配置",wxOK|wxICON_ERROR);
             else { settings_ = std::move(candidate); renderToolbarSettings(); }
         });
         resetToolbar->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
@@ -466,7 +432,7 @@ public:
             if (dialog.ShowModal() != wxID_OK) return;
             auto candidate = result(); std::string error;
             if (!readNppConfiguration(std::string(dialog.GetPath().utf8_string()),candidate,error) || !candidate.customTabContextMenu)
-                wxMessageBox(wxString::FromUTF8(error.empty() ? "文件没有 TabContextMenu。" : error),"标签菜单",wxOK|wxICON_ERROR,this);
+                showInterfaceMessage(this,wxString::FromUTF8(error.empty() ? "文件没有 TabContextMenu。" : error),"标签菜单",wxOK|wxICON_ERROR);
             else { settings_.customTabContextMenu = true; settings_.tabContextMenu = std::move(candidate.tabContextMenu); }
         });
         auto *tabReset = new wxButton(tabPreferences,wxID_ANY,"恢复默认标签右键菜单");
@@ -683,6 +649,9 @@ public:
         key_ = new wxTextCtrl(keys,wxID_ANY); key_->SetName("shortcut_key");
         keySizer->Add(new wxStaticText(keys,wxID_ANY,"例如 Ctrl+Shift+K 或 F6；留空可禁用快捷键。"),0,wxLEFT | wxRIGHT,10);
         keySizer->Add(key_,0,wxEXPAND | wxALL,10);
+        keyStatus_ = new wxStaticText(keys,wxID_ANY,{});
+        keyStatus_->SetName("shortcut_conflict");
+        keySizer->Add(keyStatus_,0,wxEXPAND|wxLEFT|wxRIGHT,10);
         auto *keyButtons = new wxBoxSizer(wxHORIZONTAL);
         auto *assign = new wxButton(keys,wxID_ANY,"应用到所选命令"), *reset = new wxButton(keys,wxID_ANY,"恢复默认快捷键");
         assign->SetName("shortcut_apply");
@@ -690,19 +659,24 @@ public:
         keyButtons->Add(assign); keyButtons->Add(reset,0,wxLEFT,8); keySizer->Add(keyButtons,0,wxALL,10);
         keys->SetSizer(keySizer); notebook->AddPage(keys,"快捷键"); renderKeys();
         keyList_->Bind(wxEVT_LISTBOX,[this](wxCommandEvent &e) { key_->SetValue(keyFor(commands_.at(e.GetSelection()))); });
+        key_->Bind(wxEVT_TEXT,[this](wxCommandEvent &) {
+            const auto index = keyList_->GetSelection();
+            if (index < 0) return;
+            auto candidate = settings_;
+            assignShortcut(commands_[index],key_->GetValue().Trim().Trim(false),candidate);
+            keyStatus_->SetLabel(shortcutConflictText(commands_,candidate,commands_[index].id));
+            keyStatus_->GetParent()->Layout();
+        });
         assign->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
             const auto index = keyList_->GetSelection();
             if (index < 0) return;
             auto candidate = settings_;
             const auto key = key_->GetValue().Trim().Trim(false);
             const auto &command = commands_[index];
-            ImportedShortcut *binding = command.importedIndex < candidate.importedShortcuts.size() ?
-                &candidate.importedShortcuts[command.importedIndex] : nullptr;
-            if (!binding) for (auto &b : candidate.importedShortcuts) if (b.command == command.id) { binding = &b; break; }
-            if (binding) binding->keys = key.empty() ? std::vector<std::string>{} : std::vector<std::string>{std::string(key.utf8_string())};
-            if (command.importedIndex == SIZE_MAX) candidate.shortcuts[command.id] = std::string(key.utf8_string());
-            if (shortcutConflicts(commands_,candidate)) {
-                wxMessageBox("快捷键无效或已被另一命令使用，请先清除冲突命令的绑定。","快捷键",wxOK|wxICON_INFORMATION,this); return;
+            assignShortcut(command,key,candidate);
+            if (!key.empty()) {
+                wxAcceleratorEntry entry;
+                if (!shortcutEntry(key,command.id,entry)) { keyStatus_->SetLabel("快捷键格式无效。"); return; }
             }
             settings_ = std::move(candidate); renderKeys(); keyList_->SetSelection(index);
         });
@@ -754,8 +728,14 @@ public:
         bindDialogLanguage(notebook);
         dialogLanguage_.apply(this,settings_);
         Bind(wxEVT_BUTTON,[this](wxCommandEvent &e) {
+            for (const auto &[control,member] : delimiterTexts_) {
+                const auto value = control->GetValue();
+                if (value.size() != 1 || value[0].GetValue() < 1 || value[0].GetValue() > 255) {
+                    showInterfaceMessage(this,"分隔符需要一个字符，字符值应在 1–255 范围内。","设置"); return;
+                }
+            }
             if (validateSettings(result())) e.Skip();
-            else wxMessageBox("请选择 6–72 pt 字体并检查样式配置。","设置",wxOK|wxICON_INFORMATION,this);
+            else showInterfaceMessage(this,"请选择 6–72 pt 字体并检查样式配置。","设置");
         },wxID_OK);
     }
     EditorSettings result() const {
@@ -774,6 +754,10 @@ public:
         for (const auto &number : viewNumbers_) s.*(number.second) = number.first->GetValue();
         for (const auto &choice : viewChoices_) s.*(choice.second) = choice.first->GetSelection();
         for (const auto &entry : extraTexts_) s.*(entry.second) = std::string(entry.first->GetValue().utf8_string());
+        for (const auto &[control,member] : delimiterTexts_) {
+            const auto value = control->GetValue();
+            s.*member = value.size() == 1 ? static_cast<int>(value[0].GetValue()) : 0;
+        }
         s.toolbarHidden.clear();
         for (unsigned n = 0;n < toolbarButtons_->GetCount();++n)
             if (!toolbarButtons_->IsChecked(n)) s.toolbarHidden.push_back(int(n));
@@ -844,6 +828,7 @@ private:
             if (id >= 0) dialogLanguage_.label(check.first,"Preference/AutoCompletion",id);
         }
         const std::tuple<bool EditorSettings::*,const char *,int> checks[] = {
+            {&EditorSettings::shortTitleBar,"MISC",6331},
             {&EditorSettings::keepSessionAbsentFileEntries,"Backup",6825},
             {&EditorSettings::snapshotMode,"Backup",6818},
             {&EditorSettings::fileAutoReload,"MISC",6313},{&EditorSettings::fileReloadGoEnd,"MISC",6325},
@@ -880,6 +865,9 @@ private:
         };
         for (const auto &check : viewChecks_) for (const auto &[member,path,id] : checks)
             if (check.second == member) dialogLanguage_.label(check.first,std::string("Preference/")+path,id);
+        for (const auto &[control,member] : delimiterTexts_)
+            label(control,"Preference/Delimiter",member == &EditorSettings::leftDelimiter ? 6252 : 6255);
+        dialogLanguage_.label(FindWindowByName("delimiter_entire_document",this),"Preference/Delimiter",6256);
         for (const auto &check : viewChecks_) {
             if (check.second == &EditorSettings::smartHighlight || check.second == &EditorSettings::tagHighlight) {
                 const bool smart = check.second == &EditorSettings::smartHighlight;
@@ -960,6 +948,7 @@ private:
     std::vector<std::pair<wxCheckBox *,bool EditorSettings::*>> viewChecks_;
     std::vector<std::pair<wxSpinCtrl *,int EditorSettings::*>> viewNumbers_;
     std::vector<std::pair<wxTextCtrl *,std::string EditorSettings::*>> extraTexts_;
+    std::vector<std::pair<wxTextCtrl *,int EditorSettings::*>> delimiterTexts_;
     std::vector<std::pair<wxColourPickerCtrl *,std::string>> characterColours_;
     wxTextCtrl *sortLocale_ = nullptr,*dateTimeFormat_ = nullptr;
     std::vector<std::pair<wxCheckBox *,bool EditorSettings::*>> lineChecks_;
@@ -987,6 +976,7 @@ private:
     wxSpinCtrl *styleSize_, *styleKeywordClass_;
     wxListBox *styleList_, *keyList_;
     wxTextCtrl *key_;
+    wxStaticText *keyStatus_ = nullptr;
     wxColourPickerCtrl *fore_, *back_;
     std::vector<LexerStyleInfo> styleChoices_;
     static int colour(const wxColour &c) { return c.Red() | (c.Green()<<8) | (c.Blue()<<16); }
@@ -1022,6 +1012,7 @@ private:
     }
     void renderKeys() {
         keyList_->Clear();
+        if (keyStatus_) keyStatus_->SetLabel(shortcutConflictText(commands_,settings_));
         const auto *names = dialogTranslation(settings_,"ShortcutMapper/MainCommandNames");
         for (const auto &command : commands_) {
             auto label = command.label;

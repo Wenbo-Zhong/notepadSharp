@@ -201,7 +201,7 @@ std::unique_ptr<DiskDocument> DiskDocument::importArchive(const std::string &cac
     const std::string &path,const std::string &encoding,const std::string &baseline,
     bool sourceMissing,bool modified,bool binary,uint64_t size,uint64_t bom,const FileStreamWriter &writer,
     Progress &progress,std::string &error,bool originalCharset) {
-    if (path.empty() || path.size() > 32768 || path.find('\0') != std::string::npos ||
+    if ((path.empty() && (!sourceMissing || !modified)) || path.size() > 32768 || path.find('\0') != std::string::npos ||
         baseline.size() != 64 || baseline.find_first_not_of("0123456789abcdef") != std::string::npos ||
         !TextEncoding::supported(encoding) || bom > 4 || bom > size) {
         error = "会话源文件信息无效。"; return {};
@@ -618,6 +618,7 @@ bool DiskDocument::sourceDigest(const std::string &path,std::string &hash,Progre
 }
 bool DiskDocument::save(const std::string &target,Progress &progress,std::string &error,bool backup,
     const std::string &backupTarget) {
+    if (target.empty()) { error = "请先为未保存文档选择保存路径。"; return false; }
     if (following()) { error = "请先停止日志跟随再保存。"; return false; }
     std::error_code ec;
     const auto absolute = fs::absolute(fs::u8path(target),ec).lexically_normal().u8string();
@@ -698,7 +699,6 @@ std::vector<std::string> DiskDocument::recoveryFiles(const std::string &cacheRoo
     std::vector<std::string> files;
     std::error_code ec;
     for (fs::directory_iterator it(fs::u8path(cacheRoot),ec),end;!ec && it != end;it.increment(ec)) {
-        if (files.size() >= 64) break;
         if (!fs::is_directory(it->symlink_status(ec)) || ec) continue;
         const auto path = it->path()/"recovery.nspaged";
         if (regular(path)) files.push_back(path.u8string());

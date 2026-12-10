@@ -1,6 +1,7 @@
 #include "MainFrame.h"
 #include "WxStrings.h"
 #include "StartupOptions.h"
+#include "NativeMessageDialog.h"
 #include <wx/dir.h>
 #include <wx/filename.h>
 #include <wx/stdpaths.h>
@@ -26,7 +27,7 @@ public: bool OnInit() override {
 #endif
     std::vector<std::string> arguments; for (int i = 1;i < argc;++i) arguments.push_back(U(argv[i]));
     StartupOptions options; std::string error;
-    if (!parseStartupOptions(arguments,options,error)) { wxMessageBox(W(error),"启动参数",wxOK|wxICON_ERROR); return false; }
+    if (!parseStartupOptions(arguments,options,error)) { showInterfaceMessage(nullptr,W(error),"启动参数",wxOK|wxICON_ERROR); return false; }
     if (options.help) {
         std::fputs(startupHelpText(),stdout);
         help_ = true; return true;

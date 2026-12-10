@@ -153,6 +153,12 @@ bool readNppPreferences(pugi::xml_node configs,EditorSettings &s,NppImportReport
             boolean("bold",s.overrideBold); boolean("italic",s.overrideItalic); boolean("underline",s.overrideUnderline);
         } else if (name == "DialogFont") {
             integer("size",s.dialogFontSize,0,65535); text("fontName",s.dialogFontFace);
+        } else if (name == "titleBar") {
+            boolean("short",s.shortTitleBar);
+        } else if (name == "delimiterSelection") {
+            integer("leftmostDelimiter",s.leftDelimiter,1,255);
+            integer("rightmostDelimiter",s.rightDelimiter,1,255);
+            boolean("delimiterSelectionOnEntireDocument",s.delimiterEntireDocument);
         } else if (name == "openSaveDir") {
             integer("value",s.openSaveDirectoryMode,0,2);
             text("defaultDirPath",s.defaultDialogDirectory); text("lastUsedDirPath",s.lastDialogDirectory);

@@ -8,14 +8,14 @@ struct DiskByteRequest {
     DiskByteOptions options;
     DiskSearchRequest::Action action = DiskSearchRequest::Action::Next;
 };
-class DiskByteDialog final : public wxDialog {
+class DiskByteDialog final : public LanguageDialog {
     wxTextCtrl *pattern_,*replacement_;
     wxChoice *format_,*encoding_;
     wxCheckBox *wrap_,*selection_;
     DiskByteRequest value_;
 public:
     DiskByteDialog(wxWindow *parent,const DiskByteRequest &initial)
-        : wxDialog(parent,wxID_ANY,"字节查找与替换",wxDefaultPosition,wxDefaultSize,
+        : LanguageDialog(parent,wxID_ANY,"字节查找与替换",wxDefaultPosition,wxDefaultSize,
             wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),value_(initial) {
         auto *root = new wxBoxSizer(wxVERTICAL);
         auto *grid = new wxFlexGridSizer(2,8,8); grid->AddGrowableCol(1);

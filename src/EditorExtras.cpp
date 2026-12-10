@@ -71,7 +71,7 @@ void App::transformSelectionCase(Command command) {
 
 void App::commentSelection(Command command) {
     if (!active() || active()->transient || send(SCI_GETREADONLY)) return;
-    const auto configuration = syntaxForPath(active()->path,active()->language,active()->customLanguage);
+    const auto configuration = syntaxForDocument(active()->id);
     const auto syntax = commentSyntax(configuration.lexer,configuration.custom.get(),
         syntaxThemeLanguage(configuration.properties,configuration.lexer),&settings_);
     if (syntax.line.empty() && syntax.open.empty()) { host_.alert("当前语言未定义注释符号。"); return; }
@@ -233,8 +233,9 @@ bool App::extraCommand(Command command) {
     const char *encoding = nullptr;
     switch (command) {
     case CmdMacroName: {
-        const auto name = host_.promptText("保存当前宏（同名会更新）");
-        if (!name.empty() && !saveNamedMacro(name)) host_.alert("无法保存命名宏：请检查名称、录制内容及配置目录。");
+        host_.promptMacroSave([this](const std::string &name,const std::string &key,std::string &error) {
+            return saveNamedMacroShortcut(name,key,error);
+        });
         return true;
     }
     case CmdMacroLibrary:
@@ -411,7 +412,8 @@ bool App::changeEncodingMode(int id,const std::string &encoding) {
     if (doc->originalCharset) {
         // Original charset commands reload source; leaving that mode must also reload,
         // instead of reinterpreting the already converted UTF-8 editor representation.
-        return reloadEncoded(unicode ? "UTF-8" : encoding,false,encoding);
+        if (!approveCharsetChange(id)) return false;
+        return reloadEncoded(unicode ? "UTF-8" : encoding,true,encoding);
     }
     if (unicode == wasUnicode) return changeEncoding(id,encoding);
     const auto source = documentText(id);

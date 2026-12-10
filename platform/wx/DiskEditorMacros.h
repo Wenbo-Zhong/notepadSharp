@@ -21,7 +21,8 @@ inline void DiskEditorFrame::createMacroMenu() {
     action("回放\tCtrl+Shift+P",[this] { macroUiCommand(CmdMacroPlay); });
     action("重复运行…",[this] {
         if (hostCommand_) { macroUiCommand(CmdMacroRepeat); return; }
-        const auto count = wxGetNumberFromUser("重复运行当前宏","次数","重复宏",1,1,limits_.macroSteps,this);
+        LanguageWindow<wxNumberEntryDialog> dialog(this,"重复运行当前宏","次数","重复宏",1,1,limits_.macroSteps);
+        const auto count = dialog.ShowModal()==wxID_OK ? dialog.GetValue() : -1;
         if (count > 0) playMacro(static_cast<int>(count));
     });
     action("运行到文件尾",[this] { macroUiCommand(CmdMacroToEnd); });
@@ -58,21 +59,21 @@ inline void DiskEditorFrame::macroFileCommand(int command) {
         size_t selected = 0;
         if (imported.size() > 1) {
             wxArrayString names; for (const auto &m : imported) names.Add(DiskEditorUI::wide(m.name));
-            wxSingleChoiceDialog choice(this,"选择要载入的宏","导入宏",names);
+            LanguageWindow<wxSingleChoiceDialog> choice(this,"选择要载入的宏","导入宏",names);
             if (choice.ShowModal() != wxID_OK || choice.GetSelection() < 0) return;
             selected = static_cast<size_t>(choice.GetSelection());
         }
         if (!setMacro(imported[selected].steps)) { showError("宏动作超过预算或无效。"); return; }
         SetStatusText("宏已载入。");
     } else if (command == CmdMacroName) {
-        wxTextEntryDialog dialog(this,"输入共享宏库中的名称","保存宏");
+        LanguageWindow<wxTextEntryDialog> dialog(this,"输入共享宏库中的名称","保存宏");
         if (dialog.ShowModal() == wxID_OK && !saveNamedMacro(DiskEditorUI::utf8(dialog.GetValue())))
             showError("无法保存：请检查名称、宏资源预算和配置目录写锁。");
     } else {
         if (!application_) { showError("当前窗口未连接应用宏库。"); return; }
         const auto names = application_->macroNames(); wxArrayString choices;
         for (const auto &name : names) choices.Add(DiskEditorUI::wide(name));
-        wxSingleChoiceDialog dialog(this,command == CmdMacroDelete ? "选择要删除的宏" : "选择要运行的宏","共享宏库",choices);
+        LanguageWindow<wxSingleChoiceDialog> dialog(this,command == CmdMacroDelete ? "选择要删除的宏" : "选择要运行的宏","共享宏库",choices);
         if (dialog.ShowModal() != wxID_OK || dialog.GetSelection() < 0) return;
         const auto &name = names[static_cast<size_t>(dialog.GetSelection())];
         if (command == CmdMacroDelete) {

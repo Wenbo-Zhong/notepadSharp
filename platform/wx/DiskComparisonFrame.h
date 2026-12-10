@@ -1,6 +1,7 @@
 #pragma once
 #include "DiskComparison.h"
 #include "EditorBridge.h"
+#include "NativeMessageDialog.h"
 #include <wx/wx.h>
 #include <wx/listctrl.h>
 #include <wx/choice.h>
@@ -28,7 +29,7 @@ public:
     }
 };
 
-class DiskComparisonFrame final : public wxFrame {
+class DiskComparisonFrame final : public LanguageFrame {
     ResourceLimits limits_;
     std::unique_ptr<DiskComparison> comparison_;
     std::array<EditorBridge *,2> editors_{};
@@ -127,15 +128,18 @@ public:
                           const std::string &buffer = {},const ResourceLimits &limits = {},
                           std::shared_ptr<const DiskDocument> disk = {},
                           std::function<bool(const DiskDocument &,std::string &)> applyDisk = {})
-        : wxFrame(parent,wxID_ANY,"磁盘文件比较与合并",wxDefaultPosition,wxSize(1150,780)),timer_(this),
+        : LanguageFrame(parent,wxID_ANY,"磁盘文件比较与合并",wxDefaultPosition,wxSize(1150,780)),timer_(this),
             limits_(limits),currentBaseline_(buffer),apply_(std::move(apply)),
             currentDisk_(std::move(disk)),applyDisk_(std::move(applyDisk)) {
         auto *root = new wxBoxSizer(wxVERTICAL),*body = new wxBoxSizer(wxHORIZONTAL);
+        auto *documents = new LanguagePanel(this);
+        documents->SetName("disk_comparison_documents");
+        documents->SetLayoutDirection(wxLayout_LeftToRight);
         for (size_t side = 0;side < 2;++side) {
             auto *column = new wxBoxSizer(wxVERTICAL),*buttons = new wxBoxSizer(wxHORIZONTAL);
-            labels_[side] = new wxStaticText(this,wxID_ANY,wxString::FromUTF8(side ? right : left));
+            labels_[side] = new wxStaticText(documents,wxID_ANY,wxString::FromUTF8(side ? right : left));
             column->Add(labels_[side],0,wxEXPAND|wxALL,6);
-            encodings_[side] = new wxChoice(this,wxID_ANY);
+            encodings_[side] = new wxChoice(documents,wxID_ANY);
             for (const auto &codec : TextEncoding::choices()) encodings_[side]->Append(wxString::FromUTF8(codec));
             buttons->Add(encodings_[side],0,wxRIGHT,4);
             if (side || !currentDocument()) controls_.push_back(encodings_[side]); else encodings_[side]->Disable();
@@ -146,18 +150,18 @@ public:
                 },[this] { render(); });
             });
             for (const auto &label : {"上一页","下一页"}) {
-                auto *b = new wxButton(this,wxID_ANY,wxString::FromUTF8(label)); buttons->Add(b,0,wxRIGHT,4); controls_.push_back(b);
+                auto *b = new wxButton(documents,wxID_ANY,wxString::FromUTF8(label)); buttons->Add(b,0,wxRIGHT,4); controls_.push_back(b);
                 const bool next = std::string(label) == "下一页";
                 b->Bind(wxEVT_BUTTON,[this,side,next](wxCommandEvent &) { page(side,next); });
             }
             column->Add(buttons,0,wxALL,6);
-            auto *e = new EditorBridge(this,[](const SCNotification &) {}); editors_[side] = e;
+            auto *e = new EditorBridge(documents,[](const SCNotification &) {}); editors_[side] = e;
             e->send(SCI_SETCODEPAGE,SC_CP_UTF8); e->send(SCI_SETREADONLY,1); e->send(SCI_SETWRAPMODE,SC_WRAP_CHAR);
             e->send(SCI_SETMARGINTYPEN,0,SC_MARGIN_TEXT); e->send(SCI_SETMARGINWIDTHN,0,90);
             e->send(SCI_MARKERDEFINE,3,SC_MARK_BACKGROUND); e->send(SCI_MARKERSETBACK,3,0xB8E8FF);
             column->Add(e,1,wxEXPAND); body->Add(column,1,wxEXPAND|wxALL,6);
         }
-        root->Add(body,1,wxEXPAND);
+        documents->SetSizer(body); root->Add(documents,1,wxEXPAND);
         list_ = new DiskHunkList(this); root->Add(list_,0,wxEXPAND|wxALL,6);
         auto *buttons = new wxWrapSizer(wxHORIZONTAL);
         for (const auto &label : {"上一个差异","下一个差异","选定块 左 → 右","选定块 右 → 左","全部 左 → 右","全部 右 → 左",
@@ -175,9 +179,9 @@ public:
         Bind(wxEVT_CLOSE_WINDOW,[this](wxCloseEvent &e) {
             if (busy_ && e.CanVeto()) { closePending_ = true; progress_.cancel = true; e.Veto(); return; }
             if (comparison_ && (comparison_->document(0).modified() || comparison_->document(1).modified()) && e.CanVeto()) {
-                const auto answer = wxMessageBox("保留未保存合并的恢复记录并关闭？选择“否”会丢弃合并。","关闭比较",wxYES_NO|wxCANCEL|wxICON_QUESTION,this);
-                if (answer == wxCANCEL) { closePending_ = false; e.Veto(); return; }
-                if (answer == wxNO) comparison_->discard();
+                const auto answer = showInterfaceMessage(this,"保留未保存合并的恢复记录并关闭？选择“否”会丢弃合并。","关闭比较",wxYES_NO|wxCANCEL|wxICON_QUESTION);
+                if (answer == wxID_CANCEL) { closePending_ = false; e.Veto(); return; }
+                if (answer == wxID_NO) comparison_->discard();
             }
             e.Skip();
         });
@@ -242,7 +246,7 @@ public:
             if (!side && applyDisk_) {
                 if (!comparison_->document(0).modified()) return;
                 if (applyDisk_(comparison_->document(0),error_)) comparison_->acknowledge(0);
-                if (!error_.empty()) wxMessageBox(wxString::FromUTF8(error_),"应用合并",wxOK|wxICON_ERROR,this);
+                if (!error_.empty()) showInterfaceMessage(this,wxString::FromUTF8(error_),"应用合并",wxOK|wxICON_ERROR);
                 render(); return;
             }
             if (!side && apply_) {

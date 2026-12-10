@@ -1,6 +1,8 @@
 #pragma once
 #include "App.h"
 #include "NativeEditor.h"
+#include "DialogLanguage.h"
+#include "NativeMessageDialog.h"
 #include <wx/srchctrl.h>
 #include <wx/clipbrd.h>
 #include <map>
@@ -8,27 +10,33 @@
 #include <algorithm>
 #include <numeric>
 
-class SearchResultsPanel final : public wxPanel {
+class SearchResultsPanel final : public LanguagePanel {
 public:
     SearchResultsPanel(wxWindow *parent,std::function<void(const SearchResult &)> navigate,
                        std::function<void(const std::vector<size_t> &)> replace,
                        std::function<void()> cancel,std::function<void()> close)
-        : wxPanel(parent),navigate_(std::move(navigate)),replace_(std::move(replace)) {
+        : LanguagePanel(parent),navigate_(std::move(navigate)),replace_(std::move(replace)),close_(std::move(close)) {
         auto *root = new wxBoxSizer(wxVERTICAL),*tools = new wxBoxSizer(wxHORIZONTAL);
-        tools->Add(new wxStaticText(this,wxID_ANY,"搜索结果"),0,wxALIGN_CENTER_VERTICAL|wxRIGHT,FromDIP(8));
+        auto *caption=new wxStaticText(this,wxID_ANY,"搜索结果"); caption->SetName("search_result_caption");
+        language_.misc(caption,"find-result-caption");
+        tools->Add(caption,0,wxALIGN_CENTER_VERTICAL|wxRIGHT,FromDIP(8));
         filter_ = new wxSearchCtrl(this,wxID_ANY);
         filter_->SetDescriptiveText("过滤文件名或结果内容");
         tools->Add(filter_,1,wxRIGHT,FromDIP(8));
         auto *copy = new wxButton(this,wxID_ANY,"复制");
         auto *paths = new wxButton(this,wxID_ANY,"复制路径");
-        auto *clear = new wxButton(this,wxID_ANY,"清除历史");
+        clear_ = new wxButton(this,wxID_ANY,"清除历史");
         auto *find = new wxButton(this,wxID_ANY,"在结果中查找…"); find->SetName("find_in_results_button");
         find->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { if (findInResults_) findInResults_(sourceFiles()); });
         selected_ = new wxButton(this,wxID_ANY,"替换选中的文件…");
         all_ = new wxButton(this,wxID_ANY,"全部替换…");
         cancel_ = new wxButton(this,wxID_ANY,"取消任务");
         auto *hide = new wxButton(this,wxID_ANY,"隐藏");
-        for (auto *button : {find,copy,paths,clear,selected_,all_,cancel_,hide}) tools->Add(button,0,wxRIGHT,FromDIP(4));
+        for (const auto &binding : std::vector<std::pair<wxWindow *,const char *>>{
+            {find,"finder-find-in-finder"},{copy,"finder-copy"},{paths,"finder-copy-selected-paths"},
+            {clear_,"finder-clear-all"},{cancel_,"common-cancel"}}) language_.misc(binding.first,binding.second);
+        copy->SetName("search_copy_lines"); clear_->SetName("search_clear_all");
+        for (auto *button : {find,copy,paths,clear_,selected_,all_,cancel_,hide}) tools->Add(button,0,wxRIGHT,FromDIP(4));
         root->Add(tools,0,wxEXPAND|wxALL,FromDIP(5));
         status_ = new wxStaticText(this,wxID_ANY,"");
         root->Add(status_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,FromDIP(5));
@@ -62,37 +70,73 @@ public:
             else e.Skip();
         });
         editor_->Bind(wxEVT_CONTEXT_MENU,[this](wxContextMenuEvent &) {
-            wxMenu menu;
-            const auto collapse = wxWindow::NewControlId(),expand = wxWindow::NewControlId(),remove = wxWindow::NewControlId();
-            menu.Append(collapse,"折叠全部"); menu.Append(expand,"展开全部"); menu.Append(remove,"清除当前搜索批次");
-            const auto find = wxWindow::NewControlId(); menu.Append(find,"在这些搜索结果中查找…");
-            menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { if (findInResults_) findInResults_(sourceFiles()); },find);
-            menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { foldAll(true); },collapse);
-            menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { foldAll(false); },expand);
-            menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) {
-                const auto line = editor_->SendMsg(SCI_LINEFROMPOSITION,editor_->SendMsg(SCI_GETCURRENTPOS));
-                if (line < 0 || size_t(line) >= lines_.size()) return;
-                const auto id = lines_[line].batch;
-                batches_.erase(std::remove_if(batches_.begin(),batches_.end(),[&](const auto &b) { return b.id == id; }),batches_.end());
-                if (id == previewBatch_) invalidate();
-                rebuild();
-            },remove);
+            wxMenu menu; buildMenu(menu);
             PopupMenu(&menu);
         });
         copy->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { copyResults(); });
         paths->SetName("search_copy_paths");
         paths->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { copyPaths(); });
-        clear->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { clearHistory(); });
+        clear_->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { if (!volatile_) clearHistory(); });
         selected_->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { confirmReplace(false); });
         all_->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { confirmReplace(true); });
         cancel_->Bind(wxEVT_BUTTON,[cancel=std::move(cancel)](wxCommandEvent &) { cancel(); });
-        hide->Bind(wxEVT_BUTTON,[close=std::move(close)](wxCommandEvent &) { close(); });
+        hide->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { if (close_) close_(); });
         selected_->Disable(); all_->Disable(); cancel_->Disable();
     }
+    void buildMenu(wxMenu &menu) {
+        const auto collapse=wxWindow::NewControlId(),expand=wxWindow::NewControlId(),
+            remove=wxWindow::NewControlId(),find=wxWindow::NewControlId(),
+            verbatim=wxWindow::NewControlId(),copy=wxWindow::NewControlId(),paths=wxWindow::NewControlId(),
+            select=wxWindow::NewControlId(),clear=wxWindow::NewControlId(),open=wxWindow::NewControlId(),
+            wrap=wxWindow::NewControlId(),purge=wxWindow::NewControlId();
+        const auto append=[&](int id,const char *key,const char *fallback) {
+            menu.Append(id,wxString::FromUTF8(nativeMiscString(resultLanguage_,key,fallback)));
+        };
+        append(find,"finder-find-in-finder","在这些搜索结果中查找…");
+        if (volatile_) append(remove,"finder-close-this","关闭这些搜索结果");
+        menu.AppendSeparator();
+        append(collapse,"finder-collapse-all","折叠全部"); append(expand,"finder-uncollapse-all","展开全部");
+        menu.AppendSeparator();
+        menu.Append(verbatim,wxString::FromUTF8(nativeCommandString(resultLanguage_,CmdCopy,"复制")));
+        append(copy,"finder-copy","复制所选行"); append(paths,"finder-copy-selected-paths","复制所选路径");
+        menu.Append(select,wxString::FromUTF8(nativeCommandString(resultLanguage_,CmdSelectAll,"全选")));
+        append(clear,"finder-clear-all","清除全部");
+        menu.AppendSeparator(); append(open,"finder-open-selected-paths","打开所选路径");
+        menu.AppendSeparator();
+        menu.AppendCheckItem(wrap,wxString::FromUTF8(nativeMiscString(resultLanguage_,"finder-wrap-long-lines","长行自动换行")));
+        menu.AppendCheckItem(purge,wxString::FromUTF8(nativeMiscString(resultLanguage_,"finder-purge-for-every-search","每次搜索前清除")));
+        menu.Enable(verbatim,editor_->SendMsg(SCI_GETSELECTIONSTART)!=editor_->SendMsg(SCI_GETSELECTIONEND));
+        menu.Enable(clear,!volatile_); menu.Enable(purge,!volatile_);
+        menu.Check(wrap,wrap_); menu.Check(purge,purge_ && !volatile_);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { if (findInResults_) findInResults_(sourceFiles()); },find);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { foldAll(true); },collapse);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { foldAll(false); },expand);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { if (volatile_ && close_) close_(); },remove);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { editor_->SendMsg(SCI_COPY); },verbatim);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { copyResults(); },copy);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { copyPaths(); },paths);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { editor_->SendMsg(SCI_SELECTALL); },select);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { if (!volatile_) clearHistory(); },clear);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) {
+            const auto paths=selectedPaths(); if (openPaths_ && !paths.empty()) openPaths_(paths);
+        },open);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { changePreferences(!wrap_,purge_); },wrap);
+        menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { if (!volatile_) changePreferences(wrap_,!purge_); },purge);
+    }
     void setSettings(const EditorSettings &settings) {
+        resultLanguage_.commandTranslations.clear();
+        for (int command : {CmdCopy,CmdSelectAll}) {
+            const auto found=settings.commandTranslations.find(command);
+            if (found!=settings.commandTranslations.end()) resultLanguage_.commandTranslations.emplace(*found);
+        }
+        resultLanguage_.dialogTranslations.clear();
+        for (const auto &[key,value] : settings.dialogTranslations)
+            if (key.compare(0,12,"MiscStrings/")==0 || key=="@NativeLanguage") resultLanguage_.dialogTranslations.emplace(key,value);
+        language_.apply(this,settings);
         budget_ = ResourceLimits::mib(settings.resources.searchMemoryMiB);
-        purge_ = settings.finderPurge; onePerLine_ = settings.finderOneEntryPerLine;
-        editor_->SendMsg(SCI_SETWRAPMODE,settings.finderWrap ? SC_WRAP_WORD : SC_WRAP_NONE);
+        if (!volatile_) { purge_=settings.finderPurge; wrap_=settings.finderWrap; }
+        onePerLine_ = settings.finderOneEntryPerLine;
+        editor_->SendMsg(SCI_SETWRAPMODE,wrap_ ? SC_WRAP_WORD : SC_WRAP_NONE);
         const bool dark = settings.theme == "Dark";
         const auto background = dark ? 0x282828 : 0xFFFFFF,foreground = dark ? 0xE0E0E0 : 0x202020;
         editor_->SendMsg(SCI_STYLESETFORE,STYLE_DEFAULT,foreground);
@@ -111,6 +155,9 @@ public:
         prune(); rebuild();
     }
     void focusResults() { editor_->SetFocus(); }
+    void setVolatile(bool value) { volatile_=value; if (value) purge_=false; clear_->Enable(!value); }
+    void setOpenPaths(std::function<void(const std::vector<std::string> &)> open) { openPaths_=std::move(open); }
+    void setPreferencesHandler(std::function<bool(bool,bool)> save) { savePreferences_=std::move(save); }
     void setFindInResults(std::function<void(const std::vector<ResultSearchSource> &)> find) { findInResults_ = std::move(find); }
     std::vector<ResultSearchSource> sourceFiles() const {
         std::vector<ResultSearchSource> files;
@@ -192,19 +239,90 @@ private:
         Kind kind; uint64_t batch; std::string key;
         std::vector<size_t> hits; std::vector<Span> spans;
     };
+    struct Position {
+        Kind kind=Kind::Batch;
+        uint64_t batch=0;
+        std::string key;
+        size_t hit=SIZE_MAX,column=0;
+        bool span=false;
+    };
     std::vector<Batch> batches_;
     std::vector<Line> lines_;
     std::set<std::string> collapsed_;
     uint64_t serial_ = 0,previewBatch_ = 0,currentBatch_ = 0;
     size_t currentHit_ = SIZE_MAX,visibleHits_ = 0,budget_ = 0;
-    bool busy_ = false,purge_ = false,onePerLine_ = true;
+    bool busy_ = false,purge_ = false,onePerLine_ = true,wrap_ = false,volatile_ = false;
     std::function<void(const SearchResult &)> navigate_;
     std::function<void(const std::vector<size_t> &)> replace_;
     std::function<void(const std::vector<ResultSearchSource> &)> findInResults_;
+    std::function<void()> close_;
+    std::function<void(const std::vector<std::string> &)> openPaths_;
+    std::function<bool(bool,bool)> savePreferences_;
     wxSearchCtrl *filter_ = nullptr;
     NativeEditor *editor_ = nullptr;
     wxStaticText *status_ = nullptr;
-    wxButton *selected_ = nullptr,*all_ = nullptr,*cancel_ = nullptr;
+    wxButton *selected_ = nullptr,*all_ = nullptr,*cancel_ = nullptr,*clear_ = nullptr;
+    DialogLanguage language_;
+    EditorSettings resultLanguage_;
+    void changePreferences(bool wrap,bool purge) {
+        if (!volatile_ && savePreferences_ && !savePreferences_(wrap,purge)) return;
+        wrap_=wrap; purge_=volatile_ ? false : purge;
+        editor_->SendMsg(SCI_SETWRAPMODE,wrap_ ? SC_WRAP_WORD : SC_WRAP_NONE);
+    }
+    std::pair<intptr_t,intptr_t> selectedLines() const {
+        const auto a=editor_->SendMsg(SCI_GETSELECTIONSTART),b=editor_->SendMsg(SCI_GETSELECTIONEND);
+        return {editor_->SendMsg(SCI_LINEFROMPOSITION,a),editor_->SendMsg(SCI_LINEFROMPOSITION,b>a ? b-1 : b)};
+    }
+    std::vector<std::string> selectedPaths() const {
+        std::vector<std::string> paths;
+        std::set<std::string> seen;
+        const auto [first,last]=selectedLines();
+        for (auto i=first;i<=last && i>=0 && size_t(i)<lines_.size();++i) {
+            const auto &line=lines_[i]; const auto *batch=findBatch(line.batch);
+            if (!batch || line.kind==Kind::Batch) continue;
+            for (size_t index : line.hits) {
+                const auto &path=batch->rows[index].path;
+                if (!path.empty() && seen.insert(path).second) paths.push_back(path);
+            }
+        }
+        return paths;
+    }
+    static void copyText(const std::string &text) {
+        if (!text.empty() && wxTheClipboard->Open()) {
+            wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text))); wxTheClipboard->Close();
+        }
+    }
+    std::string hits(size_t count) const {
+        auto text=nativeMiscString(resultLanguage_,"find-result-hits","($INT_REPLACE$ 个匹配)");
+        replaceNativeLanguageToken(text,"$INT_REPLACE$",std::to_string(count));
+        return text;
+    }
+    Position capturePosition(intptr_t position) const {
+        const auto index=editor_->SendMsg(SCI_LINEFROMPOSITION,position);
+        if (index<0 || size_t(index)>=lines_.size()) return {};
+        const auto &line=lines_[index];
+        const auto begin=editor_->SendMsg(SCI_POSITIONFROMLINE,index);
+        Position result{line.kind,line.batch,line.key,line.hits.empty() ? SIZE_MAX : line.hits.front(),
+            size_t(std::max<intptr_t>(0,position-begin)),false};
+        for (const auto &span : line.spans) if (result.column>=span.begin && result.column<=span.end) {
+            result.hit=span.index; result.column-=span.begin; result.span=true; break;
+        }
+        return result;
+    }
+    intptr_t restorePosition(const Position &position) const {
+        if (!position.batch) return 0;
+        for (size_t i=0;i<lines_.size();++i) {
+            const auto &line=lines_[i];
+            if (line.kind!=position.kind || line.batch!=position.batch || line.key!=position.key ||
+                (position.kind==Kind::Match && std::find(line.hits.begin(),line.hits.end(),position.hit)==line.hits.end())) continue;
+            const auto begin=editor_->SendMsg(SCI_POSITIONFROMLINE,i);
+            if (position.span) for (const auto &span : line.spans) if (span.index==position.hit)
+                return begin+span.begin+std::min(position.column,span.end-span.begin);
+            const auto end=editor_->SendMsg(SCI_GETLINEENDPOSITION,i);
+            return begin+std::min<intptr_t>(position.column,end-begin);
+        }
+        return 0;
+    }
     static std::string batchKey(uint64_t id) { return "batch:"+std::to_string(id); }
     static size_t estimate(const std::vector<SearchResult> &rows) {
         size_t bytes = sizeof(Batch);
@@ -215,6 +333,10 @@ private:
     }
     Batch *findBatch(uint64_t id) {
         for (auto &batch : batches_) if (batch.id == id) return &batch;
+        return nullptr;
+    }
+    const Batch *findBatch(uint64_t id) const {
+        for (const auto &batch : batches_) if (batch.id == id) return &batch;
         return nullptr;
     }
     void prune() {
@@ -245,6 +367,9 @@ private:
         return value;
     }
     void rebuild() {
+        const auto anchor=capturePosition(editor_->SendMsg(SCI_GETANCHOR)),
+            caret=capturePosition(editor_->SendMsg(SCI_GETCURRENTPOS));
+        const auto firstVisible=editor_->SendMsg(SCI_GETFIRSTVISIBLELINE),horizontal=editor_->SendMsg(SCI_GETXOFFSET);
         lines_.clear(); visibleHits_ = 0;
         std::string text,styles;
         std::vector<int> levels;
@@ -272,7 +397,7 @@ private:
                 SC_FOLDLEVELBASE|SC_FOLDLEVELHEADERFLAG);
             for (const auto &file : files) {
                 add({Kind::File,batch.id,batchKey(batch.id)+":"+file.first,file.second,{}},
-                    "  "+display(file.first)+" ("+std::to_string(file.second.size())+" 个匹配)",2,
+                    "  "+display(file.first)+" "+hits(file.second.size()),2,
                     (SC_FOLDLEVELBASE+1)|SC_FOLDLEVELHEADERFLAG);
                 std::vector<std::vector<size_t>> groups;
                 std::map<std::pair<size_t,uint64_t>,size_t> lineIndices;
@@ -285,7 +410,8 @@ private:
                 }
                 for (const auto &indices : groups) {
                     Line line{Kind::Match,batch.id,{},indices,{}};
-                    std::string value = "    行 "+std::to_string(batch.rows[indices.front()].line)+": ";
+                    std::string value = "    "+nativeMiscString(resultLanguage_,"find-result-line-prefix","行")+" "+
+                        std::to_string(batch.rows[indices.front()].line)+": ";
                     const auto prefix = value.size();
                     std::map<uint64_t,std::pair<size_t,std::vector<size_t>>> fragments;
                     for (size_t index : indices) {
@@ -334,6 +460,8 @@ private:
             if (lines_[i].kind != Kind::Match && collapsed_.count(lines_[i].key))
                 editor_->SendMsg(SCI_FOLDLINE,i,SC_FOLDACTION_CONTRACT);
         editor_->SendMsg(SCI_SETREADONLY,true);
+        editor_->SendMsg(SCI_SETSEL,restorePosition(anchor),restorePosition(caret));
+        editor_->SendMsg(SCI_SETFIRSTVISIBLELINE,firstVisible); editor_->SendMsg(SCI_SETXOFFSET,horizontal);
     }
     void toggleFold(size_t line) {
         const bool expanded = editor_->SendMsg(SCI_GETFOLDEXPANDED,line);
@@ -395,39 +523,46 @@ private:
         selected.erase(std::remove_if(selected.begin(),selected.end(),[&](size_t i) { return !batch->rows[i].replaceable; }),selected.end());
         for (size_t index : selected) files.insert(batch->rows[index].path);
         if (files.empty()) { status_->SetLabel("请选中本轮预览中要替换的文件或结果行。"); return; }
-        wxMessageDialog dialog(this,wxString::Format("应用 %zu 个文件中的全部预览匹配？\n打开文档可撤销；关闭文件直接写入磁盘。",files.size()),
+        NativeMessageDialog dialog(this,wxString::Format("应用 %zu 个文件中的全部预览匹配？\n打开文档可撤销；关闭文件直接写入磁盘。",files.size()),
                                "确认目录替换",wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION);
+        dialog.SetLayoutDirection(GetLayoutDirection());
         dialog.SetYesNoLabels("应用替换","取消");
         if (dialog.ShowModal() == wxID_YES && previewBatch_ == id && !busy_) replace_(selected);
     }
     void copyResults() {
-        std::string text;
-        const auto a = editor_->SendMsg(SCI_GETSELECTIONSTART),b = editor_->SendMsg(SCI_GETSELECTIONEND);
-        if (b > a) {
-            text.resize(size_t(b-a)+1); Sci_TextRangeFull range{{a,b},text.data()};
-            editor_->SendMsg(SCI_GETTEXTRANGEFULL,0,reinterpret_cast<intptr_t>(&range)); text.resize(size_t(b-a));
-        } else {
-            text.resize(size_t(editor_->SendMsg(SCI_GETLENGTH))+1);
-            editor_->SendMsg(SCI_GETTEXT,text.size(),reinterpret_cast<intptr_t>(text.data())); text.pop_back();
+        auto [first,last]=selectedLines();
+        if (first<0 || size_t(first)>=lines_.size()) return;
+        if (first==last && lines_[first].kind!=Kind::Match)
+            last=editor_->SendMsg(SCI_GETLASTCHILD,first,-1);
+        std::string text,previous;
+        for (auto i=first;i<=last && i>=0 && size_t(i)<lines_.size();++i) {
+            const auto &line=lines_[i]; const auto *batch=findBatch(line.batch);
+            if (!batch || line.kind!=Kind::Match || line.hits.empty()) continue;
+            std::string value(editor_->SendMsg(SCI_LINELENGTH,i)+1,'\0');
+            const auto length=editor_->SendMsg(SCI_GETLINE,i,reinterpret_cast<intptr_t>(value.data()));
+            value.resize(length);
+            while (!value.empty() && (value.back()=='\r' || value.back()=='\n')) value.pop_back();
+            if (batch->id==previewBatch_) {
+                std::string suffix="  → ";
+                for (size_t n=0;n<line.hits.size();++n) {
+                    if (n) suffix+=" | ";
+                    const auto &hit=batch->rows[line.hits[n]];
+                    suffix+=hit.replaceable ? display(hit.replacement) : "跳过（只读或无变化）";
+                }
+                if (value.size()>=suffix.size()) value.resize(value.size()-suffix.size());
+            }
+            if (value==previous) continue;
+            previous=value;
+            const auto prefix="    "+nativeMiscString(resultLanguage_,"find-result-line-prefix","行")+" "+
+                std::to_string(batch->rows[line.hits.front()].line)+": ";
+            text+=value.substr(prefix.size())+'\n';
         }
-        if (wxTheClipboard->Open()) {
-            wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text))); wxTheClipboard->Close();
-        }
+        copyText(text);
     }
     void copyPaths() {
-        std::set<std::string> paths;
-        const auto a = editor_->SendMsg(SCI_GETSELECTIONSTART),b = editor_->SendMsg(SCI_GETSELECTIONEND);
-        const auto first = b > a ? editor_->SendMsg(SCI_LINEFROMPOSITION,a) : 0;
-        const auto last = b > a ? editor_->SendMsg(SCI_LINEFROMPOSITION,b-1) : intptr_t(lines_.size())-1;
-        for (auto i = first;i <= last && size_t(i) < lines_.size();++i) {
-            if (i < 0) continue;
-            const auto &line = lines_[i]; const auto *batch = findBatch(line.batch);
-            if (!batch) continue;
-            for (size_t index : line.hits) if (!batch->rows[index].path.empty()) paths.insert(batch->rows[index].path);
-        }
-        std::string text; for (const auto &path : paths) text += path+'\n';
-        if (wxTheClipboard->Open()) {
-            wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text))); wxTheClipboard->Close();
-        }
+        // wxTextDataObject handles platform line endings; supply one logical
+        // newline per pathname so native clipboard conversion cannot add gaps.
+        std::string text; for (const auto &path : selectedPaths()) text+=path+'\n';
+        copyText(text);
     }
 };

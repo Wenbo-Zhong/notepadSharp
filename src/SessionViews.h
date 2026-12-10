@@ -204,5 +204,14 @@ inline bool readSessionViews(std::istream &in,SessionViews &state,const Resource
         }
     }
     size_t bookmarks = 0;
-    return bool(in >> bookmarks) && bookmarks <= size_t(limits.syntaxFolds) && sorted(state.bookmarks,bookmarks);
+    if (!(in >> bookmarks) ||
+        bookmarks > ResourceLimits::mib(limits.sessionMetadataMiB)/sizeof(intptr_t) ||
+        !sorted(state.bookmarks,bookmarks)) return false;
+    size_t ranges = 0;
+    intptr_t previous = -2;
+    for (auto line : state.bookmarks) {
+        if (line > previous+1 && ++ranges > size_t(limits.bookmarkRanges)) return false;
+        previous = line;
+    }
+    return true;
 }

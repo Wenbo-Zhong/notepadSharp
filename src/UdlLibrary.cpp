@@ -76,7 +76,7 @@ bool loadUdlDirectory(const std::string &directory,std::vector<CustomLanguage> &
         }
         loaded.push_back(std::move(source));
     }
-    if (!validateCustomLanguages(result,limits)) { error = "UDL 目录含重复语言名称、无效定义或超过资源预算。"; return false; }
+    if (!validateCustomLanguages(result,limits)) { error = "UDL 目录含无效定义或超过资源预算。"; return false; }
     languages = std::move(result); sources = std::move(loaded); return true;
 }
 

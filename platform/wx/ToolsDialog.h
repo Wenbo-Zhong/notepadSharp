@@ -1,6 +1,7 @@
 #pragma once
 #include "Tools.h"
 #include "DialogLanguage.h"
+#include "NativeMessageDialog.h"
 #include "ToolProcess.h"
 #include "AtomicFile.h"
 #include "TextEncoding.h"
@@ -12,7 +13,7 @@
 #include <functional>
 #include <sstream>
 
-class ToolOutputFrame final : public wxFrame {
+class ToolOutputFrame final : public LanguageFrame {
     ToolSession session_;
     EditorBridge *stdout_ = nullptr, *stderr_ = nullptr;
     wxStaticText *status_ = nullptr;
@@ -42,11 +43,11 @@ class ToolOutputFrame final : public wxFrame {
         if (dialog.ShowModal() != wxID_OK) return;
         const auto selected = dialog.GetPath(); const auto path = selected.ToUTF8(); std::string error;
         if (!writeFileAtomic(std::string(path.data(),path.length()),bytes,error))
-            wxMessageBox(wxString::FromUTF8(error),"输出保存",wxOK|wxICON_ERROR,this);
+            showInterfaceMessage(this,wxString::FromUTF8(error),"输出保存",wxOK|wxICON_ERROR);
     }
 public:
     ToolOutputFrame(wxWindow *parent,const ExternalTool &tool,const ToolInvocation &invocation,const ResourceLimits &limits = {})
-        : wxFrame(parent,wxID_ANY,wxString::FromUTF8("工具输出 — "+tool.name),wxDefaultPosition,wxSize(850,580)),session_(limits),timer_(this) {
+        : LanguageFrame(parent,wxID_ANY,wxString::FromUTF8("工具输出 — "+tool.name),wxDefaultPosition,wxSize(850,580)),session_(limits),timer_(this) {
         auto *root = new wxBoxSizer(wxVERTICAL);
         auto *summary = new wxTextCtrl(this,wxID_ANY,{},wxDefaultPosition,FromDIP(wxSize(-1,90)),wxTE_MULTILINE|wxTE_READONLY);
         std::string command = "程序：" + invocation.argv.front() + "\n工作目录：" + invocation.directory;
@@ -142,7 +143,7 @@ class ToolsDialog final : public LanguageDialog {
         }
         ToolSettings candidate; candidate.tools.push_back(tool);
         if (!validateToolSettings(candidate,limits_)) {
-            wxMessageBox("请填写名称，并选择程序路径加参数或原版命令行。配置须在设置的资源预算内。","外部工具",wxOK|wxICON_ERROR,this); return false;
+            showInterfaceMessage(this,"请填写名称，并选择程序路径加参数或原版命令行。配置须在设置的资源预算内。","外部工具",wxOK|wxICON_ERROR); return false;
         }
         return true;
     }
@@ -180,6 +181,7 @@ public:
         auto *buttons = new wxBoxSizer(wxHORIZONTAL);
         auto *fresh = new wxButton(this,wxID_ANY,"新建"), *save = new wxButton(this,wxID_ANY,"保存配置"),
              *remove = new wxButton(this,wxID_ANY,"删除"), *run = new wxButton(this,wxID_ANY,"运行"), *close = new wxButton(this,wxID_CANCEL,"关闭");
+        save->SetName("tools_save"); run->SetName("tools_run");
         for (auto *button : {fresh,save,remove}) buttons->Add(button,0,wxRIGHT,FromDIP(8));
         language_.label(save,"Run",1904); language_.label(run,"Run",1); language_.label(close,"Run",2);
         buttons->AddStretchSpacer(); buttons->Add(run,0,wxRIGHT,FromDIP(8)); buttons->Add(close);
@@ -191,7 +193,7 @@ public:
             auto candidate = settings_;
             const int selected = list_->GetSelection();
             if (selected == wxNOT_FOUND) candidate.tools.push_back(tool); else candidate.tools.at(selected) = tool;
-            if (!validateToolSettings(candidate,limits_)) { wxMessageBox("工具名称重复或配置超过资源预算。","外部工具",wxOK|wxICON_ERROR,this); return; }
+            if (!validateToolSettings(candidate,limits_)) { showInterfaceMessage(this,"工具名称重复或配置超过资源预算。","外部工具",wxOK|wxICON_ERROR); return; }
             if (persist_(candidate)) { settings_ = std::move(candidate); refresh(selected == wxNOT_FOUND ? static_cast<int>(settings_.tools.size())-1 : selected); }
         });
         remove->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
@@ -203,7 +205,7 @@ public:
             ExternalTool tool; if (!current(tool)) return;
             if (list_->GetSelection() != wxNOT_FOUND && verify_ && !verify_()) return;
             ToolInvocation invocation; std::string error;
-            if (!expandTool(tool,context_,invocation,error,limits_)) { wxMessageBox(wxString::FromUTF8(error),"外部工具",wxOK|wxICON_ERROR,this); return; }
+            if (!expandTool(tool,context_,invocation,error,limits_)) { showInterfaceMessage(this,wxString::FromUTF8(error),"外部工具",wxOK|wxICON_ERROR); return; }
             (new ToolOutputFrame(outputParent_,tool,invocation,limits_))->Show();
         });
         refresh(settings_.tools.empty() ? -1 : 0); language_.apply(this,language); CentreOnParent();

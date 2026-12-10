@@ -81,6 +81,7 @@ bool App::importNppConfiguration(const std::string &path,const EditorSettings &p
     if (!applied) { error = "导入设置未应用。"; rollback(); return false; }
     macroLibrary_ = std::move(library);
     if (hasMacros) macroLibrarySignature_ = CommandTrust::signature(macroPublication.replacement);
+    host_.macroLibraryChanged();
     if (history) { recentFiles_ = std::move(recent); checkpoint(); }
     if (findHistory) { adoptSearchHistory(nextSearch); host_.searchHistoryChanged(nextSearch); }
     return true;
@@ -105,8 +106,11 @@ bool App::importNppSession(const std::string &path,bool confirm,std::string &err
     if (!host_.sessionIO("校验原版会话文件、备份与视图",[&](DiskDocument::Progress &progress,std::string &failure) {
         for (auto &file : files) {
             Prepared p; p.file = file;
+            const auto identity = file.path.empty() ? file.bufferName : file.path;
             std::error_code ec;
-            for (int n = 1;n < languageChoiceCount;++n) {
+            // Original session restoration starts with L_TEXT when lang is absent.
+            if (file.language.empty()) p.language = 1;
+            for (int n = 1;!file.language.empty() && n < languageChoiceCount;++n) {
                 const auto &choice = languageChoices[n]; const std::string label = choice.label,lexer = choice.lexer;
                 if (file.language == label || file.language == lexer ||
                     (file.language == "C++" && n == 2) || (file.language == "Normal Text" && n == 1) ||
@@ -114,7 +118,7 @@ bool App::importNppSession(const std::string &path,bool confirm,std::string &err
             }
             std::string custom;
             if (!file.language.empty() && p.language < 0) {
-                if (customLanguageFor(customLanguages_,file.path,file.language)) custom = file.language;
+                if (customLanguageFor(customLanguages_,identity,file.language)) custom = file.language;
                 else { failure = "会话语言尚未导入："+file.language; return false; }
             }
             const bool backup = !file.backup.empty() && fs::is_regular_file(fs::u8path(file.backup),ec) && !ec;
@@ -133,7 +137,7 @@ bool App::importNppSession(const std::string &path,bool confirm,std::string &err
                 !input->reinterpretEncoding(file.encoding,progress,failure,file.legacyPositions)) return false;
             if (backup) {
                 std::string baseline(64,'0');
-                const bool exists = fs::is_regular_file(fs::u8path(file.path),ec);
+                const bool exists = !file.path.empty() && fs::is_regular_file(fs::u8path(file.path),ec);
                 if (exists) {
                     auto original = DiskDocument::open(file.path,cache,progress,failure);
                     if (!original) return false;
@@ -179,7 +183,7 @@ bool App::importNppSession(const std::string &path,bool confirm,std::string &err
                 }
                 if (!p.file.views.views[0].folded.empty() || !p.file.views.views[1].folded.empty()) {
                     const auto &l = settings_.resources;
-                    auto syntax = DiskSyntax::create(p.text,syntaxForPath(file.path,p.language,custom),
+                    auto syntax = DiskSyntax::create(p.text,syntaxForPath(identity,p.language,custom),
                         {ResourceLimits::mib(l.syntaxDiskMiB),uint64_t(l.syntaxLines),size_t(ResourceLimits::kib(l.syntaxTokenKiB)),
                          {size_t(l.udlNesting),size_t(l.udlStates)}},progress,failure);
                     if (!syntax) return false;
@@ -197,13 +201,14 @@ bool App::importNppSession(const std::string &path,bool confirm,std::string &err
                     failure = "会话书签超出文件范围："+source; return false;
                 }
                 state.path = file.path; state.recovery = p.document->manifest(); state.encoding = p.document->encoding();
+                state.bufferName = file.bufferName; state.tabRenamed = file.tabRenamed;
                 state.originalCharset = p.document->originalCharset();
                 state.archiveSource = p.document; state.modified = backup;
                 state.dual = p.file.views.dual; state.secondary = p.file.views.secondary; state.tabs = p.file.views.tabs;
                 state.selected = file.selected; state.tabIndex = static_cast<int>(prepared.size());
                 state.readOnly = file.readOnly; state.pinned = file.pinned; state.tabColor = file.tabColor;
                 state.autoComplete = autoComplete_;
-                state.syntax = syntaxForPath(file.path,p.language,custom); state.hasSyntax = state.syntax.lexer != "null";
+                state.syntax = syntaxForPath(identity,p.language,custom); state.hasSyntax = state.syntax.lexer != "null";
                 if (state.hasSyntax) {
                     const auto &l = settings_.resources;
                     state.preparedSyntax = DiskSyntax::create(p.text,state.syntax,
@@ -211,7 +216,10 @@ bool App::importNppSession(const std::string &path,bool confirm,std::string &err
                          {size_t(l.udlNesting),size_t(l.udlStates)}},progress,failure);
                     if (!state.preparedSyntax) return false;
                 }
-                for (auto line : file.views.bookmarks) state.bookmarks.toggle(line);
+                state.bookmarks.setRangeLimit(settings_.resources.bookmarkRanges);
+                for (auto line : file.views.bookmarks) if (!state.bookmarks.add(uint64_t(line)+1,uint64_t(line)+1)) {
+                    failure = "会话书签超过全文书签区间资源预算："+source; return false;
+                }
                 for (size_t n = 0;n < 2;++n) {
                     auto &view = state.views[n]; const auto &saved = p.file.views.views[n];
                     view.details = true; view.wrap = wrap_ ? SC_WRAP_WORD : SC_WRAP_NONE; view.zoom = zoom_;
@@ -262,6 +270,7 @@ bool App::importNppSession(const std::string &path,bool confirm,std::string &err
         onCommand(CmdNew); auto *doc = active();
         send(SCI_SETREADONLY,0);
         doc->path = p.file.path;
+        doc->bufferName = p.file.bufferName; doc->tabRenamed = p.file.tabRenamed;
         doc->encoding = doc->savedEncoding = p.absent ?
             (p.file.encoding.empty() ? "UTF-8" : p.file.encoding) : p.document->encoding();
         doc->absentPlaceholder = p.absent;
@@ -275,7 +284,7 @@ bool App::importNppSession(const std::string &path,bool confirm,std::string &err
         send(SCI_SETSAVEPOINT); doc->modified = p.backup;
         doc->pinned = p.file.pinned; doc->tabColor = p.file.tabColor;
         observeDisk(*doc); applyLexer(*doc); applyView(doc->id);
-        if (p.backup && !doc->diskKnown) doc->diskChanged = true;
+        if (p.backup && !doc->path.empty() && !doc->diskKnown) doc->diskChanged = true;
         setUserReadOnly(doc->id,p.file.readOnly || globalReadOnly_); host_.restoreSessionViews(doc->id,p.file.views);
         if (p.file.selected) selected = doc->id;
     }

@@ -6,6 +6,7 @@
 #include "App.h"
 #include "LanguageWindow.h"
 #include "ShortcutCommand.h"
+#include "Shortcuts.h"
 #include "TabColourState.h"
 #include "ViewSync.h"
 #include "WorkflowDialog.h"
@@ -28,6 +29,7 @@ class DiskEditorFrame;
 class SearchFrame;
 class IncrementalFindBar;
 class WorkspacePanel;
+class Workspace;
 class VerticalTabs;
 class ProjectTreePanel;
 class SearchResultsPanel;
@@ -58,6 +60,8 @@ void runMacroRunnerTests(const std::filesystem::path &);
 void runResultSearchTests(const std::filesystem::path &);
 void runRunDialogTests(const std::filesystem::path &);
 void runSixGapTests(const std::filesystem::path &);
+void runAdditionalParityTests(const std::filesystem::path &);
+void runUtilityPanelParityTests(const std::filesystem::path &);
 
 namespace notepadsharp::wxui {
 class MainFrame final : public LanguageFrame, public Host {
@@ -76,7 +80,11 @@ class MainFrame final : public LanguageFrame, public Host {
     friend void ::runResultSearchTests(const std::filesystem::path &);
     friend void ::runRunDialogTests(const std::filesystem::path &);
     friend void ::runSixGapTests(const std::filesystem::path &);
+    friend void ::runAdditionalParityTests(const std::filesystem::path &);
+    friend void ::runUtilityPanelParityTests(const std::filesystem::path &);
     std::unique_ptr<wxProgressDialog> macroProgress_;
+    std::unique_ptr<wxProgressDialog> selectionProgress_;
+    std::chrono::steady_clock::time_point selectionStarted_{};
     bool macroHostDispatch_ = false;
     int macroPendingDisk_ = 0;
     MacroRunnerDialog *macroRunner_ = nullptr;
@@ -90,9 +98,11 @@ public:
     void copyAllDocumentNames(bool fullPaths) override;
     void WriteClipboardText(const std::string &text);
     bool macroProgress(size_t actions,bool finished) override;
+    bool selectionProgress(uint64_t units,bool finished) override;
     int specialMacroTarget(uint64_t &position,uint64_t &length) const override;
     bool specialMacroLines(uint64_t &line,uint64_t &count,std::string &error) override;
     void macroRecordingChanged(bool enabled) override;
+    void macroLibraryChanged() override;
     void beginSpecialMacro(int id) override;
     void endSpecialMacros() override;
     bool executeSpecialMacroStep(const MacroStep &step,std::string &error) override;
@@ -130,6 +140,7 @@ public:
     void externalReloadToEnd(int doc,bool activation = false) override;
     void focusSpecialFile(const std::string &path) override;
     void settingsChanged(const EditorSettings &settings) override;
+    void customLanguageReassigned(const std::string &previousName,const std::string &newName) override;
     void initializeEditorDirection(int doc,const EditorSettings &settings) override;
     bool importNppConfiguration(const std::string &path,NppImportReport &report,std::string &error);
     void searchHistoryChanged(const SearchHistory &history) override;
@@ -153,7 +164,12 @@ public:
     std::string promptDirectory() override;
     std::string promptEncoding(const std::string &initial,bool reload) override;
     std::string promptSavePath(const std::string &suggested) override;
+    std::string promptSavePath(const std::string &suggested,int command) override;
+    bool promptRenameTab(const std::string &suggested,std::string &name) override;
     SaveChoice askSave(const std::string &name) override;
+    SaveChoice askReloadDocument(const NativeMessage &message,const std::string &name) override;
+    bool askEncodingSave(const NativeMessage &message,const std::string &name) override;
+    bool askEncodingLoss(const NativeMessage &message) override;
     SaveAllChoice askSaveAll(size_t dirtyTabs) override;
     bool saveAllEditors() override;
     void alert(const std::string &message) override;
@@ -179,6 +195,7 @@ public:
     int promptGoto(int currentLine,int lineCount) override;
     GoToRequest promptGotoPosition(uint64_t currentLine,uint64_t lines,uint64_t currentOffset,uint64_t length) override;
     std::string promptText(const std::string &title,const std::string &initial) override;
+    void promptMacroSave(const std::function<bool(const std::string &,const std::string &,std::string &)> &save) override;
     int chooseItem(const std::string &title,const std::vector<std::string> &items) override;
     ColumnRequest promptColumn() override;
     std::string clipboardText() override;
@@ -187,8 +204,11 @@ public:
     int defaultEol() const override;
     std::string stateDirectory() const override;
     bool askReloadExternal(const std::string &message) override;
+    bool askReloadExternal(const NativeMessage &message,bool dirty) override;
+    bool askKeepExternalFile(const NativeMessage &message) override;
     bool askKeepAbsentSessionFiles(const std::string &path,bool manual) override;
     bool askOverwriteExternal(const std::string &message) override;
+    bool askOverwriteExternal(const NativeMessage &message) override;
     void setFullScreen(bool enabled) override;
     void showCharacterPanel() override;
     void showClipboardHistory() override;
@@ -200,6 +220,7 @@ public:
     void OpenInput(const std::string &path,uint64_t line = 0,uint64_t column = 1);
     bool openSpecialFile(const std::string &path) override;
     bool hasSpecialEditors() const override;
+    std::vector<DocumentInfo> specialDocuments() const override;
     bool restorePagedVersion(const VersionHistory &store,const HistoryEntry &entry,std::string &error) override;
     bool openSpecialResult(const SearchResult &hit) override;
     bool collectFolderSnapshots(const FolderRequest &request,std::vector<FolderSnapshot> &snapshots,std::string &error) override;
@@ -312,6 +333,7 @@ private:
     std::vector<EditorBridge *> AllEditorControls() const;
     void InsertPanelText(const std::string &text);
     void ToggleUtilityPane(wxWindow *panel);
+    void FocusUtilityPane(wxWindow *panel,wxWindow *target);
     void UpdateDistractionPadding();
     int nextId_=1;
     bool closing_=false,emptyQuitQueued_=false;
@@ -336,7 +358,7 @@ private:
     wxMenuItem *windowListSeparator_ = nullptr;
     std::vector<ShortcutCommand> shortcutCommands_;
     std::vector<ShortcutCommand> defaultShortcutCommands_;
-    EditorSettings keyboardSettings_;
+    ShortcutMap keyboardShortcuts_;
     std::map<int,ImportedShortcut> importedCommands_;
     std::map<int,int> windowCommands_;
     std::vector<std::pair<int,int>> documentMru_;
@@ -366,6 +388,11 @@ private:
     ToolSettings tools_;
     std::string toolsSignature_;
     wxMenu *runMenu_ = nullptr;
+    wxMenu *macroMenu_ = nullptr;
+    std::map<int,std::string> macroCommands_;
+    std::vector<wxWindowIDRef> macroIds_;
+    std::vector<wxMenuItem *> macroItems_;
+    void RefreshMacroMenu();
     RunDialog *runDialog_ = nullptr;
     std::map<int,std::string> runCommands_;
     std::vector<wxWindowIDRef> runIds_;
@@ -394,8 +421,12 @@ private:
     std::string WorkspaceSettingsPath() const;
     void PersistWorkspace();
     ProjectTreePanel *ActiveProjectPanel() const;
+    bool ConfirmProjectRemoval(size_t project,size_t node = SIZE_MAX,const Workspace *source = nullptr);
+    size_t ChooseWorkspaceProject();
     std::string ProjectSettingsPath(size_t panel) const;
     void PersistProjectPanel(size_t panel);
+    bool SaveProjectWorkspace(bool choosePath = false,bool copy = false);
+    bool ApproveProjectWorkspaceReplacement(bool creating);
     void ShowProjectPanel(size_t panel,bool show=true);
     void ShowWorkspace(bool show);
     size_t ChooseProject();

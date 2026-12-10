@@ -28,6 +28,93 @@ inline void runNppImportTests(const std::filesystem::path &temp) {
     require(saveSettings(settings,preferences) && loadSettings(settings,restored) &&
         restored.importedShortcuts[1].keys[1] == "F6","imported multiple bindings persist");
     {
+        ResourceLimits limits; limits.syntaxFolds = limits.bookmarkRanges = 1;
+        SessionViews views;
+        for (auto &view : views.views) view.selections.push_back({});
+        views.bookmarks = {0,1,2};
+        std::ostringstream consecutive; require(writeSessionViews(consecutive,views),"write adjacent ordinary bookmarks");
+        std::istringstream reader(consecutive.str()); SessionViews restored;
+        require(readSessionViews(reader,restored,limits,4,4) && restored.bookmarks == views.bookmarks,
+            "three adjacent ordinary bookmarks consume one independent range budget");
+        views.bookmarks = {0,2};
+        std::ostringstream separated; require(writeSessionViews(separated,views),"write separated ordinary bookmarks");
+        std::istringstream rejected(separated.str()); SessionViews unused;
+        require(!readSessionViews(rejected,unused,limits,4,4),
+            "two separated ordinary bookmarks exceed one range without borrowing the fold budget");
+    }
+    {
+        const auto path = (root/"original-window-tabs.xml").u8string();
+        require(writeFileAtomic(path,"<NotepadPlus><InternalCommands>"
+            "<Shortcut id=\"11021\" Ctrl=\"yes\" Alt=\"yes\" Shift=\"no\" Key=\"123\"/>"
+            "<Shortcut id=\"11059\" Ctrl=\"yes\" Alt=\"yes\" Shift=\"no\" Key=\"122\"/>"
+            "</InternalCommands><ScintillaContextMenu><Item id=\"11021\"/><Item id=\"11059\"/>"
+            "</ScintillaContextMenu></NotepadPlus>",error),"write original window-tab boundary shortcuts and context entries");
+        EditorSettings value;
+        require(readNppConfiguration(path,value,error) && value.importedShortcuts.size() == 2 &&
+            value.importedShortcuts[0].command == CmdOriginalWindowTabBase+1 &&
+            value.importedShortcuts[1].command == CmdOriginalWindowTabLast &&
+            value.contextMenu[1].command == CmdOriginalWindowTabLast,
+            "original second through fortieth window-tab commands pass the shared settings range");
+        const auto saved = (root/"window-tabs-settings.nsp").u8string(); EditorSettings reloaded;
+        std::string xml;
+        require(saveSettings(saved,value) && loadSettings(saved,reloaded) &&
+            reloaded.importedShortcuts[1].command == CmdOriginalWindowTabLast &&
+            serializeNppContextMenu(reloaded,{},xml,error) && xml.find("id=\"11059\"") != std::string::npos,
+            "boundary window-tab commands survive settings and original context-menu export");
+        MainFrame frame((root/"window-tabs-state").u8string(),false); frame.Show();
+        const auto first = frame.app_.activeDocument();
+        frame.app_.onCommand(CmdNew); const auto second = frame.app_.activeDocument();
+        frame.app_.onTabChanged(first);
+        require(frame.app_.setSettings(reloaded),"apply original window-tab boundary shortcuts");
+        wxAcceleratorEntry entry; require(shortcutEntry(value.importedShortcuts[0].keys[0],0,entry),
+            "decode original second-window shortcut");
+        wxKeyEvent key(wxEVT_KEY_DOWN); key.m_keyCode = entry.GetKeyCode();
+        key.m_controlDown = (entry.GetFlags() & wxACCEL_CTRL) != 0;
+        key.m_altDown = (entry.GetFlags() & wxACCEL_ALT) != 0;
+#ifdef __WXOSX__
+        key.m_rawControlDown = (entry.GetFlags() & wxACCEL_RAW_CTRL) != 0;
+#endif
+        frame.docs_.at(first)->primary()->GetEventHandler()->ProcessEvent(key); wxTheApp->ProcessPendingEvents();
+        require(frame.app_.activeDocument() == second,"real imported second-window shortcut selects the other document");
+        std::vector<NamedMacro> macros;
+        require(writeFileAtomic(path,"<NotepadPlus><Macros><Macro name=\"Window\">"
+            "<Action type=\"2\" message=\"0\" wParam=\"11059\" lParam=\"0\" sParam=\"\"/>"
+            "</Macro></Macros></NotepadPlus>",error) &&
+            App::readMacroFile(path,macros,error) && macros.size() == 1 && macros[0].steps.size() == 1 &&
+            macros[0].steps[0].message == CmdOriginalWindowTabLast,
+            "original window-tab macro actions use the same supported command range");
+    }
+    {
+        const auto slots = (root/"menu-slots.xml").u8string();
+        require(writeFileAtomic(slots,R"XML(<NotepadPlus><InternalCommands>
+            <Shortcut id="42002" Ctrl="no" Alt="no" Shift="no" Key="0"/>
+            <Shortcut id="42002" nth="1" Ctrl="yes" Alt="yes" Shift="yes" Key="121"/>
+            </InternalCommands></NotepadPlus>)XML",error),"write independent original menu slots");
+        EditorSettings value;
+        require(readNppConfiguration(slots,value,error) && value.importedShortcuts.size() == 2 &&
+            value.importedShortcuts[0].nth == 0 && value.importedShortcuts[0].keys.empty() &&
+            value.importedShortcuts[1].nth == 1 && value.importedShortcuts[1].keys[0] == "Ctrl+Alt+Shift+F10",
+            "original nth selects the second Copy binding independently");
+        require(saveSettings(settings,value) && loadSettings(settings,restored) &&
+            restored.importedShortcuts[0].nth == 0 && restored.importedShortcuts[1].nth == 1,
+            "independent disabled and reassigned menu slots survive restart");
+        ShortcutCommand first{CmdCopy,"copy","Ctrl+Insert"},second{CmdCopy,"copy","Ctrl+C"};
+        first.menuSlots = second.menuSlots = 2; second.nth = 1;
+        require(shortcutKeys(first,restored).empty() && shortcutKeys(second,restored) ==
+            std::vector<wxString>{"Ctrl+Alt+Shift+F10"},"restored Copy slots resolve separately");
+        assignShortcut(second,"Ctrl+Alt+C",restored);
+        require(shortcutKeys(first,restored).empty() && shortcutKeys(second,restored) ==
+            std::vector<wxString>{"Ctrl+Alt+C"},"editing the second slot preserves the disabled first slot");
+        assignShortcut(first,"Ctrl+Insert",restored);
+        require(shortcutKeys(first,restored) == std::vector<wxString>{"Ctrl+Insert"} &&
+            shortcutKeys(second,restored) == std::vector<wxString>{"Ctrl+Alt+C"},
+            "editing the first slot preserves the second slot");
+        EditorSettings untouched;
+        assignShortcut(second,"",untouched);
+        require(shortcutKeys(first,untouched) == std::vector<wxString>{"Ctrl+Insert"} &&
+            shortcutKeys(second,untouched).empty(),"settings can disable only the secondary default binding");
+    }
+    {
         const auto runs = (root/"run.xml").u8string();
         require(writeFileAtomic(runs,"<NotepadPlus><UserDefinedCommands>"
             "<Command name=\"打印当前行\" Ctrl=\"yes\" Alt=\"yes\" Shift=\"yes\" Key=\"81\" FolderName=\"检查\">"
@@ -156,6 +243,7 @@ inline void runNppImportTests(const std::filesystem::path &temp) {
         auto candidate = frame.app_.settings();
         // Retire conflicting existing defaults before importing a deliberately different Save binding.
         candidate.shortcuts[CmdSaveAll] = ""; candidate.shortcuts[CmdSaveAs] = "";
+        candidate.shortcuts[CmdFocusSearchResults] = ""; // F7 belongs to this menu before macros in Notepad++.
         require(readNppConfiguration(config,candidate,error) && frame.app_.importNppConfiguration(config,candidate,error),
             ("apply original shortcuts and macros in real main window: "+error).c_str());
         std::fprintf(stderr,"[npp-import] keys\n");
@@ -228,7 +316,7 @@ inline void runNppImportTests(const std::filesystem::path &temp) {
     auto sessionXml = [&](intptr_t end) {
         return "<NotepadPlus><Session activeView=\"1\"><mainView activeIndex=\"0\"><File filename=\"source.cpp\" "
             "backupFilePath=\"backup.cpp\" lang=\"C++\" encoding=\"-1\" startPos=\"0\" endPos=\"3\" "
-            "userReadOnly=\"yes\" tabPinned=\"yes\" tabColourId=\"2\"><Mark line=\"2\"/><Fold line=\"1\"/></File>"
+            "userReadOnly=\"yes\" tabPinned=\"yes\" tabColourId=\"2\"><Mark line=\"0\"/><Mark line=\"2\"/><Fold line=\"1\"/></File>"
             "</mainView><subView activeIndex=\"0\"><File filename=\"source.cpp\" backupFilePath=\"backup.cpp\" "
             "lang=\"C++\" encoding=\"-1\" startPos=\"4\" endPos=\""+std::to_string(end)+"\"/>"
             "</subView></Session></NotepadPlus>";
@@ -236,20 +324,26 @@ inline void runNppImportTests(const std::filesystem::path &temp) {
     require(writeFileAtomic(session,sessionXml(11),error),"create original dual-view session XML");
     TestHost host; host.configPath = (root/"session-state").u8string();
     App app(host); host.observer = &app; app.start(); host.text("retained");
+    auto independent = app.settings(); independent.resources.syntaxFolds = 1;
+    require(app.setSettings(independent),"use one fold budget independently of two ordinary bookmarks");
     require(app.importNppSession(session,true,error) && host.text() == "int changed;\n{\n x;\n}\n" &&
         app.documents()[0].modified && app.documents()[0].pinned &&
         app.documents()[0].tabColor == TabColours::palette(2) && host.sci(SCI_GETREADONLY) &&
-        host.sci(SCI_MARKERNEXT,0,1) == 2,"session backup, language, readonly, pin, colour and bookmarks migrate");
+        host.sci(SCI_MARKERNEXT,0,1) == 0 && host.sci(SCI_MARKERNEXT,1,1) == 2,
+        "session backup, language, readonly, pin, colour and first/later bookmarks migrate");
     host.sci(SCI_SETREADONLY,0); host.text("retained");
     require(writeFileAtomic(session,sessionXml(9999),error) && !app.importNppSession(session,true,error) &&
         host.text() == "retained","invalid selection never replaces existing work");
     require(writeFileAtomic(session,sessionXml(11),error),"restore valid session fixture");
     std::string large = "int changed;\n{\n x;\n}\n"; large.append(700000,' ');
     require(writeFileAtomic(backup,large,error),"create disk-sized unsaved backup");
-    auto small = app.settings(); small.resources.sessionMetadataMiB = 1; require(app.setSettings(small),"lower normal-session memory budget");
+    auto small = app.settings(); small.resources.sessionMetadataMiB = 1; small.resources.syntaxFolds = 1;
+    require(app.setSettings(small),"lower normal-session memory and independent fold budgets");
     require(app.importNppSession(session,true,error) && host.restoredPaged.size() == 1 &&
         host.restoredPaged[0].dual && host.restoredPaged[0].secondary &&
         host.restoredPaged[0].tabColor == TabColours::palette(2) &&
+        host.restoredPaged[0].bookmarks.contains(1) && host.restoredPaged[0].bookmarks.contains(3) &&
+        !host.restoredPaged[0].bookmarks.contains(2) &&
         host.restoredPaged[0].views[0].folds.size() == 1 && host.restoredPaged[0].views[1].anchor == 4,
         ("original session stages paged backup and independent main/sub views: "+error).c_str());
     const auto &state = host.restoredPaged[0];
@@ -269,6 +363,50 @@ inline void runNppImportTests(const std::filesystem::path &temp) {
                     std::string(language) == "C#" ? "csharp" : "c"),
                 "original C-family session language remains explicit on unrelated file extension");
         }
+    }
+    {
+        std::fprintf(stderr,"[npp-import] unnamed buffers\n");
+        const auto xml = (root/"unnamed-session.xml").u8string();
+        const auto backup = (root/"unnamed-backup.cpp").u8string();
+        require(writeFileAtomic(backup,"int unnamed;\n",error) &&
+            writeFileAtomic(xml,"<NotepadPlus><Session><mainView><File filename=\"draft.cpp\" "
+                "backupFilePath=\"unnamed-backup.cpp\" lang=\"C++\" untitleTabRenamed=\"yes\"/>"
+                "<File filename=\"new 7\" backupFilePath=\"unnamed-backup.cpp\"/></mainView></Session></NotepadPlus>",error),
+            "write renamed and numbered original unsaved session buffers");
+        std::vector<NppSessionFile> files;
+        require(readNppSession(xml,files,app.settings().resources,error) && files.size() == 2 &&
+            files[0].path.empty() && files[0].bufferName == "draft.cpp" && files[0].tabRenamed &&
+            files[1].path.empty() && files[1].bufferName == "new 7" && !files[1].tabRenamed,
+            "original session keeps raw unnamed identities without inventing source paths");
+        TestHost h; h.configPath = (root/"unnamed-state").u8string();
+        App a(h); h.observer = &a; a.start(false);
+        require(a.importNppSession(xml,true,error) && a.documents().size() == 2 &&
+            a.documents()[0].path.empty() && a.toolContext().bufferName == "draft.cpp" &&
+            h.text() == "int unnamed;\n" && a.documentSyntax(a.activeDocument()).lexer == "cpp",
+            ("ordinary original backup restores an unsaved renamed buffer: "+error).c_str());
+        a.onCommand(CmdNew);
+        require(a.toolContext().bufferName == "new 1","imported original names reserve only their used number");
+        const auto missing = (root/"missing-original.cpp").u8string();
+        require(writeFileAtomic(xml,"<NotepadPlus><Session><mainView><File filename=\""+missing+
+            "\" backupFilePath=\"unnamed-backup.cpp\"/></mainView></Session></NotepadPlus>",error) &&
+            a.importNppSession(xml,true,error) && a.documents()[0].path == missing &&
+            a.toolContext().bufferName == "missing-original.cpp",
+            "missing saved absolute source retains its original path when a backup is recovered");
+        std::string large = "int unnamed;\n"; large.append(700000,' ');
+        auto settings = a.settings(); settings.resources.sessionMetadataMiB = 1;
+        require(a.setSettings(settings) && writeFileAtomic(backup,large,error) &&
+            writeFileAtomic(xml,"<NotepadPlus><Session><mainView><File filename=\"draft.cpp\" "
+                "backupFilePath=\"unnamed-backup.cpp\" lang=\"C++\" untitleTabRenamed=\"yes\"/></mainView></Session></NotepadPlus>",error) &&
+            a.importNppSession(xml,true,error) && a.documents().empty() && h.restoredPaged.size() == 1 &&
+            h.restoredPaged[0].path.empty() && h.restoredPaged[0].bufferName == "draft.cpp" &&
+            h.restoredPaged[0].tabRenamed && h.restoredPaged[0].modified,
+            ("large original unnamed backup keeps its identity in paged storage: "+error).c_str());
+        auto recovered = DiskDocument::recover(h.restoredPaged[0].recovery,error);
+        std::string first;
+        require(recovered && recovered->path().empty() && recovered->sourceMissing() && recovered->modified() &&
+            recovered->read(0,13,first,error) && first == large.substr(0,13),
+            "paged unnamed recovery retains all content without creating an artificial source file");
+        recovered->discard();
     }
     {
         std::fprintf(stderr,"[npp-import] absent files\n");

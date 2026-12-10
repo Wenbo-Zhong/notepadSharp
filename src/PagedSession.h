@@ -27,6 +27,8 @@ struct PagedViewState {
 
 struct PagedSession {
     std::string path, recovery, encoding;
+    std::string bufferName;
+    bool tabRenamed = false;
     std::array<PagedViewState,2> views;
     bool dual = false, horizontal = false, secondary = false;
     int tabIndex = -1;

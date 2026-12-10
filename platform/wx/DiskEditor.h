@@ -10,6 +10,8 @@
 #include "Printing.h"
 #include "HashDialog.h"
 #include "DiskSearchDialog.h"
+#include "DocumentTitle.h"
+#include "RenameTabDialog.h"
 #include "CharacterRangeDialog.h"
 #include "FoldCommands.h"
 #include "DiskByteDialog.h"
@@ -55,6 +57,7 @@
 #include "DocumentSummary.h"
 #include "SummarySelections.h"
 #include "NativeMessageDialog.h"
+#include "EncodingChoiceDialog.h"
 #include "GoToDialog.h"
 #include "PathCompletion.h"
 #include "WorkflowDialog.h"
@@ -107,6 +110,7 @@ public:
             limits_ = application_->settings().resources; autoComplete_ = application_->autoComplete();
             historyDisplay_ = application_->settings().changeHistory;
         }
+        bookmarks_.setRangeLimit(limits_.bookmarkRanges);
         auto *root = new wxBoxSizer(wxVERTICAL);
         auto *row = new wxBoxSizer(wxHORIZONTAL);
         auto button = [&](const char *title,const std::function<void()> &action) {
@@ -118,7 +122,7 @@ public:
         button("下一页",[this] { if (document_ && page_.end < document_->size()) navigate(page_.end); });
         button("字节跳转",[this] {
             if (busy_ || !document_) return;
-            wxTextEntryDialog d(this,"输入从 0 开始的字节偏移（十进制或 0x 十六进制）","跳转",std::to_string(page_.begin));
+            LanguageWindow<wxTextEntryDialog> d(this,"输入从 0 开始的字节偏移（十进制或 0x 十六进制）","跳转",std::to_string(page_.begin));
             if (d.ShowModal() != wxID_OK) return;
             const auto text = DiskEditorUI::utf8(d.GetValue());
             try {
@@ -183,11 +187,7 @@ public:
             searchRequest_.options.regex = true; showSearch();
         });
         command("按编码重读",[this] {
-            wxArrayString names; for (const auto &name : TextEncoding::choices()) names.Add(DiskEditorUI::wide(name));
-            wxSingleChoiceDialog d(this,"严格验证全文后按指定编码显示；原始字节保持不变。","分页编码",names);
-            if (d.ShowModal() != wxID_OK) return;
-            const auto encoding = TextEncoding::choices()[d.GetSelection()];
-            reinterpretAs(encoding);
+            dispatchCommand(CmdReopenEncoding);
         });
         command("双视图",[this] { setDual(!views_->dual()); });
         command("录制宏",[this] { startMacro(); });
@@ -215,7 +215,7 @@ public:
         utility("全文编码转换",[this] {
             if (busy_ || !document_ || hex_) { if (hex_) showError("请先切换到文本模式并确认源编码。"); return; }
             wxArrayString names; for (const auto &name : TextEncoding::choices()) names.Add(DiskEditorUI::wide(name));
-            wxSingleChoiceDialog dialog(this,"选择完整文档的输出编码；成功后可整次撤销，保存时写入原文件。","全文编码转换",names);
+            LanguageWindow<wxSingleChoiceDialog> dialog(this,"选择完整文档的输出编码；成功后可整次撤销，保存时写入原文件。","全文编码转换",names);
             if (dialog.ShowModal() == wxID_OK) convertEncoding(TextEncoding::choices()[dialog.GetSelection()]);
         });
         utility("打印当前页",[this] { printPage(); });
@@ -426,13 +426,25 @@ public:
     }
     const wxString &statusText() const { return statusText_; }
     std::string path() const { return busy_ ? stableSession_.path : document_ ? document_->path() : input_; }
+    std::string bufferName() const {
+        const auto source = path();
+        return source.empty() ? busy_ ? stableSession_.bufferName : bufferName_ :
+            std::filesystem::u8path(source).filename().u8string();
+    }
     std::string title() const {
-        const auto name = std::filesystem::u8path(path()).filename().u8string();
+        const auto name = bufferName();
         return (pinned_ ? "[固定] " : "")+name + ((busy_ ? stableSession_.modified : hasUnsavedChanges()) ? " *" : "") + " [分页]";
+    }
+    std::string windowTitle() const {
+        return documentWindowTitle(path(),bufferName(),busy_ ? stableSession_.modified : hasUnsavedChanges(),
+            application_ && application_->settings().shortTitleBar,true);
     }
     bool pinned() const { return pinned_; }
     int tabColor() const { return tabColor_; }
     void focusEditor() { editor_->SetFocus(); }
+    void setFileDialogHandler(notepadsharp::wxui::FileDialogHandler handler) {
+        fileDialogHandler_ = std::move(handler);
+    }
     std::string navigationKey() const {
         return (document() ? document()->version() : std::string())+":"+symbolLanguage()+":"+std::to_string(navigationRevision_);
     }
@@ -475,7 +487,7 @@ public:
     bool systemReadOnly() const { return fileReadOnly_; }
     void refreshFileReadOnly() {
         bool value = false; std::string error;
-        if (::fileReadOnly(path(),value,error) && fileReadOnly_ != value) {
+        if ((path().empty() || ::fileReadOnly(path(),value,error)) && fileReadOnly_ != value) {
             fileReadOnly_ = value; enable(!busy_);
         }
     }
@@ -522,18 +534,22 @@ public:
     void prepareShutdown(const std::function<void(bool)> &finish);
     void cancelShutdown() { shutdownPrepared_ = false; enable(!busy_); }
     void finishShutdown() { syntaxProgress_.cancel = true; if (document_) document_->discard(); timer_.Stop(); }
+    void discardAndClose() {
+        if (shutdownPrepared_) return;
+        shutdownPrepared_ = true;
+        CallAfter([this] {
+            finishShutdown();
+            if (deleted_) deleted_();
+            else Close();
+        });
+    }
     void trashSource() {
         if (busy() || !document_ || following_) return;
         applyPage([this] {
             start([this] { document_->deleteSource(progress_,error_); },[this] {
                 if (!error_.empty() || !document_->sourceMissing()) return;
                 // poll() still needs this object after its completion callback.
-                shutdownPrepared_ = true;
-                CallAfter([this] {
-                    finishShutdown();
-                    if (deleted_) deleted_();
-                    else Close();
-                });
+                discardAndClose();
             });
         });
     }
@@ -624,7 +640,7 @@ public:
         return prepared && applyFolderSnapshot(*prepared,error);
     }
     ToolContext toolContext(const std::string &workspace,std::string &error) {
-        ToolContext result; result.file = path(); result.workspace = workspace;
+        ToolContext result; result.file = path(); result.bufferName = bufferName(); result.workspace = workspace;
         const auto selection = globalSelections();
         const auto selected = selectionRange();
         const auto caret = selectionCaret();
@@ -713,8 +729,22 @@ public:
             }
             if (completionJob_) completionJob_->progress.cancel = true;
             limits_ = limits; displayPreference_ = {}; otherPane_.displayPreference = {};
+            if (!busy_) bookmarks_.setRangeLimit(limits.bookmarkRanges);
             if (document_) document_->historyMemoryBudget(static_cast<size_t>(ResourceLimits::mib(limits.historyMemoryMiB)));
         }
+    }
+    void reassignCustomLanguage(const std::string &previousName,const std::string &newName) {
+        const auto reassign = [&](SyntaxConfiguration &configuration) {
+            if (!configuration.custom || configuration.custom->name != previousName) return;
+            auto language = std::make_shared<CustomLanguage>(*configuration.custom);
+            language->name = newName; configuration.custom = std::move(language);
+            for (auto &[key,value] : configuration.properties)
+                if (key=="notepadsharp.language.automatic") value="0";
+            if (newName == customLanguageTemplateKey)
+                configuration.properties.emplace_back("notepadsharp.udl.template","1");
+        };
+        reassign(syntaxConfiguration_);
+        if (pendingThemeSyntax_) reassign(*pendingThemeSyntax_);
     }
     void refreshAppearance() {
         if (application_) {
@@ -724,15 +754,7 @@ public:
         }
         if (completionJob_) completionJob_->progress.cancel = true;
         if (application_) {
-            auto config = application_->themedSyntax(application_->languagePreferences(syntaxConfiguration_));
-            if (syntaxConfiguration_.custom)
-                config = application_->syntaxForPath(path(),-1,syntaxConfiguration_.custom->name);
-            for (const auto &p : syntaxConfiguration_.properties) {
-                if (p.first == "notepadsharp.udl.template" && p.second == "1")
-                    config = application_->syntaxForPath(path(),-1,customLanguageTemplateKey);
-                if (p.first == "notepadsharp.language.automatic" && p.second == "1")
-                    config = application_->syntaxForPath(path());
-            }
+            auto config = preferredSyntax();
             if (config.tabWidth != syntaxConfiguration_.tabWidth ||
                 config.keywords != syntaxConfiguration_.keywords || config.properties != syntaxConfiguration_.properties ||
                 config.lexer != syntaxConfiguration_.lexer) {
@@ -825,6 +847,7 @@ public:
         }
         if (!done_) { SetStatusText("后台处理："+std::to_string(progress_.bytes.load())+" 字节"); return; }
         worker_.join(); busy_ = false;
+        bookmarks_.setRangeLimit(limits_.bookmarkRanges);
         // Cancellation can arrive after beginFollow or a tail load has finished
         // but before its UI callback. Stop the reader before that callback can
         // schedule more work and clear the cancellation flag.
@@ -959,26 +982,47 @@ public:
     void convertEncoding(const std::string &encoding,bool mode = false) {
         if (busy_ || !document_ || hex_ || readOnly_ || fileReadOnly_ || following_) return;
         const bool charset = mode && document_->originalCharset();
-        if (charset && (document_->modified() || pageDirty())) {
-            if (wxMessageBox("切换原版字符集模式需要先保存当前修改，然后重新读取源文件。继续？",
-                "保存当前修改",wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION,this) != wxYES) return;
-            saveTo(false,[this,encoding,mode](bool saved) { if (saved) convertEncoding(encoding,mode); });
+        const auto change = [this,encoding,mode,charset] {
+            applyPage([this,encoding,mode,charset] {
+                start([this,encoding,mode,charset] {
+                    if (!document_->location(page_.begin,jump_,progress_,error_) ||
+                        !(mode ? document_->changeEncodingMode(encoding,progress_,error_,charset) :
+                            document_->convertEncoding(encoding,progress_,error_))) return;
+                    if (charset) document_->emptyUndoBuffer();
+                    document_->linePosition(jump_.line,jump_.column,jump_,progress_,error_);
+                },[this,charset] {
+                    searchResult_ = {};
+                    if (error_.empty()) {
+                        regexMessage_ = charset ? "字符集模式已切换。" : "全文编码转换完成，可撤销。";
+                        loadPage(jump_.byte);
+                    }
+                });
+            });
+        };
+        if (charset) confirmCharsetChange(change);
+        else change();
+    }
+    void confirmCharsetChange(const std::function<void()> &change) {
+        if (hasUnsavedChanges()) {
+            if (showNativeMessage(this,nativeMessage(application_ ? application_->settings() : EditorSettings{},
+                "SaveCurrentModifWarning","保存当前修改",
+                "切换原版字符集模式需要先保存当前修改，然后重新读取源文件。继续？"),
+                wxYES_NO|wxICON_QUESTION) != wxID_YES) return;
+            saveTo(false,[change](bool saved) { if (saved) change(); });
             return;
         }
-        applyPage([this,encoding,mode,charset] {
-            start([this,encoding,mode,charset] {
-                if (!document_->location(page_.begin,jump_,progress_,error_) ||
-                    !(mode ? document_->changeEncodingMode(encoding,progress_,error_,charset) :
-                        document_->convertEncoding(encoding,progress_,error_))) return;
-                document_->linePosition(jump_.line,jump_.column,jump_,progress_,error_);
-            },[this] {
-                searchResult_ = {};
-                if (error_.empty()) { regexMessage_ = "全文编码转换完成，可撤销。"; loadPage(jump_.byte); }
-            });
-        });
+        if ((document_->undoCount() || editor_->send(SCI_CANUNDO)) &&
+            showNativeMessage(this,nativeMessage(application_ ? application_->settings() : EditorSettings{},
+                "LoseUndoAbilityWarning","丢失撤销能力","此前保存的修改将无法撤销。\n\n继续？"),
+                wxYES_NO|wxICON_QUESTION) != wxID_YES) return;
+        change();
     }
     void reinterpretAs(const std::string &encoding,bool originalCharset = false) {
         if (busy_ || !document_) return;
+        if (originalCharset) {
+            confirmCharsetChange([this,encoding] { reloadSource(false,false,nullptr,encoding,true); });
+            return;
+        }
         applyPage([this,encoding,originalCharset] {
             start([this,encoding,originalCharset] { document_->reinterpretEncoding(encoding,progress_,error_,originalCharset); },
                 [this] {
@@ -1050,6 +1094,7 @@ public:
         auto replacementCaret = std::make_shared<uint64_t>(selectedRange.begin);
         auto rows = std::make_shared<std::vector<SearchResult>>();
         auto markedLines = std::make_shared<LineBookmarks>(request.purge && !request.inSelection ? LineBookmarks{} : bookmarks_);
+        markedLines->setRangeLimit((playing_ ? macroLimits_ : limits_).bookmarkRanges);
         applyPage([this,request,options,offset,action,presentResults,markedLines,resultLimit,selectedRange,replaceStops,
                    replacedOne,replacementCaret,rows] {
             start([this,request,options,offset,action,markedLines,resultLimit,selectedRange,replaceStops,replacedOne,replacementCaret,rows,presentResults] {
@@ -1358,6 +1403,21 @@ public:
         });
     }
 private:
+    SyntaxConfiguration preferredSyntax(bool nameChanged = false) const {
+        if (!application_) return syntaxConfiguration_;
+        const auto identity = path().empty() ? bufferName() : path();
+        if (nameChanged && !languageFromMenu_) return application_->syntaxForPath(identity);
+        auto config = application_->themedSyntax(application_->languagePreferences(syntaxConfiguration_));
+        if (syntaxConfiguration_.custom)
+            config = application_->syntaxForPath(identity,-1,syntaxConfiguration_.custom->name);
+        for (const auto &[key,value] : syntaxConfiguration_.properties) {
+            if (key == "notepadsharp.udl.template" && value == "1")
+                config = application_->syntaxForPath(identity,-1,customLanguageTemplateKey);
+            if (key == "notepadsharp.language.automatic" && value == "1")
+                config = application_->syntaxForPath(identity);
+        }
+        return config;
+    }
     std::unique_ptr<DiskDocument> document_;
     DiskDocument::Page page_;
     DiskDocument::Progress progress_;
@@ -1376,6 +1436,10 @@ private:
     void pollSyntax();
     std::atomic<bool> done_{false};
     std::string input_;
+    std::string bufferName_;
+    bool tabRenamed_ = false;
+    bool languageFromMenu_ = false;
+    notepadsharp::wxui::FileDialogHandler fileDialogHandler_;
     std::string cacheRoot_;
     bool busy_ = false, hex_ = false, pageReady_ = false;
     bool recoveryInput_ = false;
@@ -1466,7 +1530,8 @@ public:
     bool completionPending() const { return completionJob_ || pathCompletionJob_; }
     const CallTip &activeCallTip() const { return currentCallTip_; }
 private:
-    void reloadSource(bool external = false,bool goEnd = false,EditorBridge *endView = nullptr);
+    void reloadSource(bool external = false,bool goEnd = false,EditorBridge *endView = nullptr,
+        const std::string &forcedEncoding = {},bool charsetConfirmed = false);
     void foldAllSyntax(int level = -1,bool expand = false);
     void hideSyntaxLines();
     std::vector<DiskDocument::Match> hiddenSyntax_;
@@ -1739,7 +1804,7 @@ private:
         if (dialog.ShowModal() != wxID_OK) return;
         const auto request = dialog.request();
         if (request.action == DiskSearchRequest::Action::ReplaceAll &&
-            wxMessageBox("替换完整文档中的所有匹配？成功后可整次撤销。","全文替换",wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION,this) != wxYES) return;
+            showInterfaceMessage(this,"替换完整文档中的所有匹配？成功后可整次撤销。","全文替换",wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION) != wxID_YES) return;
         search(request);
     }
     bool recording_ = false, playing_ = false;
@@ -1776,6 +1841,28 @@ private:
         if (n.nmhdr.code == SCN_UPDATEUI && application_ && !busy_ && !loadingPage_ && !hex_ && pageReady_) {
             updateLineNumberWidth();
             application_->refreshDecorations([this](unsigned m,uintptr_t w,intptr_t l) { return editor_->send(m,w,l); });
+        }
+        if (n.nmhdr.code == SCN_DOUBLECLICK && n.modifiers == SCMOD_CTRL && application_ && !hex_ &&
+                !busy_ && !loadingPage_ && pageReady_) {
+            const auto click = n.position < 0 ? selectionCaret() : rawPosition(n.position);
+            const auto settings = application_->settings();
+            auto selected = std::make_shared<DelimiterSelection>();
+            applyPage([this,click,settings,selected] {
+                const auto previous = globalSelections();
+                start([this,click,settings,selected] {
+                    diskDelimiterSelection(*document_,click,settings.leftDelimiter,settings.rightDelimiter,
+                        settings.delimiterEntireDocument,*selected,progress_,error_);
+                },[this,selected,previous] {
+                    if (error_.empty() && !progress_.cancel && selected->found) {
+                        auto next = previous;
+                        auto &main = next.ranges[next.main];
+                        main.anchor = selected->anchor; main.caret = selected->caret;
+                        main.anchorSpace = main.caretSpace = 0;
+                        publishSelections(std::move(next),false);
+                    }
+                });
+            });
+            return;
         }
         if (n.nmhdr.code == SCN_DOUBLECLICK && !n.modifiers && application_ && !hex_ &&
             application_->settings().urlStyle && editor_->send(SCI_INDICATORVALUEAT,UrlIndicator,n.position)) {
@@ -1912,12 +1999,13 @@ private:
             std::string error; uint64_t begin = 0; DiskDocument::Progress progress;
             if (syntax_->source()->utf8Position(page_.begin,begin,progress,error)) syntax_->styles(begin,text.size(),palette.styles,error);
         }
-        PrintContext context; context.file = document_->path();
+        PrintContext context; context.file = path().empty() ? bufferName() : path();
         context.sourceLineOffset = hex_ ? page_.begin/16 : pageLocation_.line-1;
         context.sourceContinuation = !hex_ && pageLocation_.column != 1;
-        TextPrintout print(this,DiskEditorUI::wide(document_->path()+" · 字节 "+std::to_string(page_.begin)+"–"+std::to_string(page_.end)),
+        TextPrintout print(this,DiskEditorUI::wide(bufferName()+" · 字节 "+std::to_string(page_.begin)+"–"+std::to_string(page_.end)),
             text,"Courier",12,pageSetup_,&palette,printColours_,limits_,printSettings_,context);
-        if (!printer.Print(this,&print,true) && wxPrinter::GetLastError() == wxPRINTER_ERROR) showError("当前页打印失败，请检查打印机及页面设置。");
+        if (!printer.Print(this,&print,true) && wxPrinter::GetLastError() == wxPRINTER_ERROR)
+            showNativePrintError(this,application_ ? application_->settings() : EditorSettings{});
     }
     void printFull(bool preview,bool prompt = true) {
         if (busy_ || !document_) return;
@@ -1941,7 +2029,8 @@ private:
     bool pageDirty() const { return pageReady_ && editor_->send(SCI_GETMODIFY) != 0; }
     void showError(const std::string &message) {
         if (playing_) { macroError_ = message; return; }
-        wxMessageBox(DiskEditorUI::wide(message),"分页编辑",wxOK|wxICON_ERROR,this);
+        showNativeMessage(this,{"分页编辑",message,application_ && nativeInterfaceRightToLeft(application_->settings())},
+            wxOK|wxICON_ERROR);
     }
     void enable(bool enabled) {
         enabled = enabled && !shutdownPrepared_;
@@ -2049,7 +2138,7 @@ private:
         notepadsharp::wxui::SaveDialogSettings saveSettings;
         if (application_) saveSettings = [this](const EditorSettings &updated) { return application_->setSettings(updated); };
         const auto result = notepadsharp::wxui::chooseWorkflowFile(this,{title,{},name,filter,save},
-            settings,path(),saveSettings,[this](const std::string &error) { showError(error); });
+            settings,path(),saveSettings,[this](const std::string &error) { showError(error); },fileDialogHandler_);
         return result.accepted && !result.paths.empty() ? result.paths.front() : std::string();
     }
     void saveTo(bool copy,const std::function<void(bool)> &finish = {}) {
@@ -2060,9 +2149,10 @@ private:
         if (following_) { SetStatusText("请先停止日志跟随再保存。"); if (finish) finish(false); return; }
         if (busy() || !document_) { if (finish) finish(false); return; }
         std::string target = document_->path();
-        if (copy || document_->sourceMissing()) {
-            target = chooseFilePath("另存为新文件（已存在的目标会被拒绝）",true,
-                std::filesystem::u8path(path()).filename().u8string());
+        if (copy || document_->sourceMissing() || target.empty()) {
+            target = chooseFilePath(nativeCommandString(application_ ? application_->settings() : EditorSettings{},
+                CmdSaveAs,"另存为新文件（已存在的目标会被拒绝）"),true,
+                bufferName());
             if (target.empty()) { if (finish) finish(false); return; }
         }
         bool readOnly = false; std::string attributeError;
@@ -2073,24 +2163,35 @@ private:
             SetStatusText(DiskEditorUI::wide(message));
             if (finish) finish(false); return;
         }
-        applyPage([this,target,finish] {
+        const bool nameChanged = target != document_->path();
+        applyPage([this,target,finish,nameChanged] {
             const bool backup = backup_->GetValue();
             const auto settings = application_ ? application_->settings() : EditorSettings{};
             start([this,target,backup,settings] {
-                      if (application_ && document_->size() <= ResourceLimits::mib(application_->settings().historyMiB) &&
+                      if (application_ && !document_->path().empty() &&
+                          document_->size() <= ResourceLimits::mib(application_->settings().historyMiB) &&
                           !application_->captureDiskVersion(*document_,progress_,error_)) return;
                       std::string backupPath;
                       if (backup && !backupFilePath(target,settings,backupPath,error_)) return;
                       document_->save(target,progress_,error_,backup && settings.backupMode != 0,backupPath);
                   },
-                  [this,finish] {
+                  [this,finish,nameChanged] {
                       if (!error_.empty()) { if (finish) finish(false); return; }
                       input_ = document_->path();
+                      bufferName_.clear(); tabRenamed_ = false;
                       observeExternalSource();
                       refreshFileReadOnly();
                       updateTitle();
-                      loadPage(page_.begin,[finish] { if (finish) finish(true); },
-                          [finish] { if (finish) finish(false); });
+                      const auto loaded = [this,finish] {
+                          loadPage(page_.begin,[finish] { if (finish) finish(true); },
+                              [finish] { if (finish) finish(false); });
+                      };
+                      const auto config = preferredSyntax(nameChanged);
+                      if (application_ && !hex_ && (config.lexer != syntaxConfiguration_.lexer ||
+                          config.properties != syntaxConfiguration_.properties || config.keywords != syntaxConfiguration_.keywords ||
+                          config.tabWidth != syntaxConfiguration_.tabWidth))
+                          rebuildSyntax(config,[loaded](bool) { loaded(); });
+                      else loaded();
                   });
         },[finish] { if (finish) finish(false); });
     }

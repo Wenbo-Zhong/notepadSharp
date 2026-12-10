@@ -4,6 +4,7 @@
 #include "EditorBridge.h"
 #include "StreamArtifacts.h"
 #include "DiskSyntax.h"
+#include "NativeMessageDialog.h"
 #include <wx/print.h>
 #include <wx/printdlg.h>
 #include <wx/dcmemory.h>
@@ -400,7 +401,7 @@ public:
         if (error_.empty() && pages_.size() == 1) pages_.push_back(0);
         dialog.reset();
         if (interactive_ && !error_.empty())
-            wxMessageBox(wxString::FromUTF8(error_),"全文打印",wxOK|wxICON_INFORMATION,parent_);
+            showInterfaceMessage(parent_,wxString::FromUTF8(error_),"全文打印");
     }
     bool HasPage(int page) override { return error_.empty() && page > 0 && static_cast<size_t>(page) < pages_.size(); }
     void GetPageInfo(int *minimum,int *maximum,int *from,int *to) override {

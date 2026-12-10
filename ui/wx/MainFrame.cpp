@@ -1,4 +1,6 @@
 #include "MainFrame.h"
+#include "RenameTabDialog.h"
+#include "NativeDirectoryDialog.h"
 #include "WxStrings.h"
 #include "FileWorkflow.h"
 #include <wx/notebook.h>
@@ -43,6 +45,7 @@
 #include "MacroRunnerDialog.h"
 #include "FindInResultsDialog.h"
 #include "NativeMessageDialog.h"
+#include "EncodingChoiceDialog.h"
 #include "HistoryDialog.h"
 #include "ToolsDialog.h"
 #include "RunDialog.h"
@@ -109,13 +112,11 @@ void MainFrame::copyAllDocumentNames(bool fullPaths)  {
             std::string name;
             if (diskDocs_.count(id)) {
                 const auto *disk = diskDocs_.at(id);
-                const auto path = std::filesystem::u8path(disk->document() ? disk->document()->path() : disk->input());
-                name = fullPaths ? path.u8string() : path.filename().u8string();
+                name = fullPaths && !disk->path().empty() ? disk->path() : disk->bufferName();
             } else {
                 const auto doc = std::find_if(documents.begin(),documents.end(),[id](const auto &d) { return d.id == id; });
                 if (doc == documents.end()) continue;
-                name = doc->path.empty() ? "未命名" : fullPaths ? doc->path :
-                    std::filesystem::u8path(doc->path).filename().u8string();
+                name = fullPaths && !doc->path.empty() ? doc->path : app_.documentBufferName(id);
             }
             if (name.size()+2 > budget-text.size()) { alert("文件列表超过剪贴板资源限额，剪贴板保留。"); return; }
             text += name+"\r\n";
@@ -166,6 +167,10 @@ bool MainFrame::specialMacroLines(uint64_t &line,uint64_t &count,std::string &er
 
 void MainFrame::macroRecordingChanged(bool enabled)  {
         for (const auto &[id,disk] : diskDocs_) disk->setSharedMacroRecording(enabled);
+    }
+
+void MainFrame::macroLibraryChanged() {
+        RefreshMacroMenu(); InstallShortcuts();
     }
 
 void MainFrame::beginSpecialMacro(int id)  {
@@ -225,9 +230,9 @@ std::vector<WindowDocument> MainFrame::WindowDocuments(wxAuiNotebook *book,bool 
             std::string sourcePath;
             if (const auto found = diskDocs_.find(id);found != diskDocs_.end()) {
                 auto *disk = found->second;
-                row.path = W(disk->document() ? disk->document()->path() : disk->input());
+                row.path = W(disk->path());
                 sourcePath = U(row.path);
-                row.name = wxFileName(row.path).GetFullName();
+                row.name = W(disk->bufferName());
                 if (sizes) {
                     std::string error;
                     if (disk->busy()) {
@@ -257,8 +262,8 @@ std::vector<WindowDocument> MainFrame::WindowDocuments(wxAuiNotebook *book,bool 
                 const auto doc = std::find_if(ordinary.begin(),ordinary.end(),[id](const auto &d) { return d.id == id; });
                 if (doc == ordinary.end()) continue;
                 sourcePath = doc->path;
-                row.name = W(doc->path.empty() ? "未命名" : std::filesystem::u8path(doc->path).filename().u8string());
-                row.path = W(doc->path.empty() ? row.name.ToStdString() : doc->path);
+                row.name = W(app_.documentBufferName(id));
+                row.path = doc->path.empty() ? row.name : W(doc->path);
                 const auto syntax = app_.syntaxForDocument(id);
                 row.language = W(syntax.custom ? std::string() :
                     windowLanguageIdentity(syntaxThemeLanguage(syntax.properties,syntax.lexer)));
@@ -337,6 +342,19 @@ void MainFrame::ShowDocumentSwitcher(bool backwards) {
     }
 
 bool MainFrame::windowCommand(Command command)  {
+        if (command >= CmdFocusProjectPanel1 && command <= CmdFocusProjectPanel3) {
+            activeProjectPanel_ = command-CmdFocusProjectPanel1;
+            auto *panel = projectPanels_[activeProjectPanel_];
+            FocusUtilityPane(panel,panel->tree()); return true;
+        }
+        if (command == CmdFocusSidebar) { FocusUtilityPane(workspace_,workspace_->tree()); return true; }
+        if (command == CmdFocusFunctionList) {
+            navigationDirty_ = true;
+            FocusUtilityPane(workspace_->functionPanel(),workspace_->symbolList()); return true;
+        }
+        if (command == CmdFocusDocumentList) {
+            FocusUtilityPane(workspace_->documentPanel(),workspace_->documentList()); return true;
+        }
         const auto ids = GroupOrder(tabs_);
         if (command == CmdNextTab || command == CmdPrevTab) {
             const auto it = std::find(ids.begin(),ids.end(),SelectedId());
@@ -344,7 +362,7 @@ bool MainFrame::windowCommand(Command command)  {
                 SelectDocument(ids[(it-ids.begin()+ids.size()+(command == CmdNextTab ? 1 : -1))%ids.size()]);
             return true;
         }
-        if (command >= CmdOriginalWindowTabBase && command < CmdOriginalWindowTabBase+40) {
+        if (command >= CmdOriginalWindowTabBase && command <= CmdOriginalWindowTabLast) {
             const size_t index = command-CmdOriginalWindowTabBase;
             if (index < ids.size()) SelectDocument(ids[index]);
             return true;
@@ -733,6 +751,13 @@ void MainFrame::ApplyPendingStartup() {
             [this](const std::vector<size_t> &rows) { app_.applyFolderReplacement(rows); },
             [this] { app_.cancelBackground(); }, [this] { ShowResults(false); });
         results_->setFindInResults([this](const auto &) { ShowFindInResults(results_); });
+        results_->setOpenPaths([this](const auto &paths) { for (const auto &path : paths) OpenInput(path); });
+        results_->setPreferencesHandler([this](bool wrap,bool purge) {
+            auto settings=app_.settings(); settings.finderWrap=wrap; settings.finderPurge=purge;
+            std::string error;
+            if (!app_.saveSettingsChecked(settings,error)) { setStatus(error); return false; }
+            return true;
+        });
         results_->resultControl()->Bind(wxEVT_SET_FOCUS,[this](wxFocusEvent &e) {
             activeResultFinder_ = results_; e.Skip();
         });
@@ -1048,6 +1073,10 @@ void MainFrame::focusSpecialFile(const std::string &path)  {
         }
     }
 
+void MainFrame::customLanguageReassigned(const std::string &previousName,const std::string &newName) {
+        for (const auto &[id,disk] : diskDocs_) disk->reassignCustomLanguage(previousName,newName);
+    }
+
 void MainFrame::settingsChanged(const EditorSettings &settings)  {
         applyingZoomPreferences_ = true;
         if (!initializing_ || TabOrder().empty()) {
@@ -1075,6 +1104,9 @@ void MainFrame::settingsChanged(const EditorSettings &settings)  {
         for (auto *child : GetChildren()) {
             if (auto *textHash = dynamic_cast<TextHashDialog *>(child)) textHash->ConfigureLanguage(settings);
             if (auto *fileHash = dynamic_cast<FileHashDialog *>(child)) fileHash->ConfigureLanguage(settings);
+            // Main-window layout skips top-level children. Refresh their
+            // inherited interface geometry without touching document content.
+            if (child->IsTopLevel() && dynamic_cast<LanguageLayout *>(child)) child->Layout();
         }
         results_->setSettings(settings);
         for (auto *finder : resultFinders_) {
@@ -1152,8 +1184,8 @@ bool MainFrame::importNppConfiguration(const std::string &path,NppImportReport &
             }
         }
         PrepareShortcutCommands(candidate);
-        if (shortcutConflicts(shortcutCommands_,candidate)) {
-            InstallShortcuts(); error = "导入快捷键与当前绑定冲突。"; return false;
+        if (shortcutInvalid(shortcutCommands_,candidate)) {
+            InstallShortcuts(); error = "导入快捷键格式无效。"; return false;
         }
         ConfigurationPublication toolPublication;
         std::string serializedTools;
@@ -1273,7 +1305,7 @@ int MainFrame::createEditor()  {
                 else { send(app_.activeDocument(),SCI_AUTOCCANCEL,0,0); return false; }
                 return true;
             }
-            return routeEditorShortcut(shortcutCommands_,keyboardSettings_,e,[this](int command) {
+            return routeEditorShortcut(keyboardShortcuts_,e,[this](int command) {
                 CallAfter([this,command] {
                     wxCommandEvent event(wxEVT_MENU,command);
                     GetEventHandler()->ProcessEvent(event);
@@ -1322,8 +1354,7 @@ void MainFrame::showEditor(int doc)  {
     }
 
 void MainFrame::setWindowTitle(const std::string &title)  {
-        SetTitle((ActiveDisk() ? W(ActiveDisk()->title()+" — NotepadSharp") : W(title))+
-            (startupTitle_.empty() ? wxString() : " - "+startupTitle_));
+        SetEditorTitle(ActiveDisk() ? W(ActiveDisk()->windowTitle()) : W(title));
     }
 
 void MainFrame::setStatus(const std::string &text)  { SetStatusText(W(text)); }
@@ -1360,12 +1391,12 @@ bool MainFrame::askDeleteFile(const std::string &path)  {
     }
 
 std::string MainFrame::promptOpenPath()  {
-        const auto result = FileDialog({"打开文件",{},{},"所有文件 (*.*)|*.*|文本文件 (*.txt)|*.txt"});
+        const auto result = FileDialog({nativeCommandString(app_.settings(),CmdOpen,"打开文件"),{},{},"所有文件 (*.*)|*.*|文本文件 (*.txt)|*.txt"});
         return result.accepted && !result.paths.empty() ? result.paths.front() : std::string();
     }
 
 std::vector<std::string> MainFrame::promptOpenPaths()  {
-        auto result = FileDialog({"打开文件",{},{},"所有文件 (*.*)|*.*|文本文件 (*.txt)|*.txt",false,true});
+        auto result = FileDialog({nativeCommandString(app_.settings(),CmdOpen,"打开文件"),{},{},"所有文件 (*.*)|*.*|文本文件 (*.txt)|*.txt",false,true});
         return result.accepted ? result.paths : std::vector<std::string>{};
     }
 
@@ -1376,56 +1407,64 @@ WorkflowDialogResult MainFrame::FileDialog(WorkflowDialogRequest request) {
     }
 
 std::string MainFrame::promptOpenSessionPath()  {
-        const auto result = FileDialog({"载入会话",{}, {},
+        const auto result = FileDialog({nativeCommandString(app_.settings(),CmdLoadSession,"载入会话"),{}, {},
             workflowFilter("会话",app_.settings().sessionExtension,".nss")});
         return result.accepted && !result.paths.empty() ? result.paths.front() : std::string();
     }
 
 std::string MainFrame::promptSaveSessionPath(const std::string &suggested)  {
-        const auto result = FileDialog({"保存会话",{},suggested,
+        const auto result = FileDialog({nativeCommandString(app_.settings(),CmdSaveSession,"保存会话"),{},suggested,
             workflowFilter("会话",app_.settings().sessionExtension,".nss"),true});
         return result.accepted && !result.paths.empty() ?
             workflowSavePath(result.paths.front(),app_.settings().sessionExtension,".nss") : std::string();
     }
 
 std::string MainFrame::promptDirectory()  {
-        wxDirDialog dialog(this,"选择搜索文件夹"); return dialog.ShowModal()==wxID_OK ? U(dialog.GetPath()) : std::string();
+        return chooseNativeDirectory(this,app_.settings(),
+            nativeMiscString(app_.settings(),"find-in-files-select-folder","选择搜索文件夹"));
     }
 
 std::string MainFrame::promptEncoding(const std::string &initial,bool reload)  {
-        wxArrayString names;
-        int selection=0;
-        for(const auto &name:TextEncoding::choices()) {
-            if(name==initial) selection=static_cast<int>(names.size());
-            names.Add(W(name));
-        }
-        wxSingleChoiceDialog dialog(this,reload?"用指定编码重新读取磁盘文件":"设置保存编码；转换后请保存文档",
-                                    reload?"重新解码":"转换编码",names);
-        dialog.SetSelection(selection);
-        return dialog.ShowModal()==wxID_OK?U(dialog.GetStringSelection()):std::string();
+        return chooseTextEncoding(this,app_.settings(),initial,reload,reload ? CmdReopenEncoding : CmdEncodingChoose);
     }
 
 std::string MainFrame::promptSavePath(const std::string &suggested)  {
-        const auto result = FileDialog({"保存文件",{},suggested,"所有文件 (*.*)|*.*",true});
+        return promptSavePath(suggested,CmdSaveAs);
+    }
+
+std::string MainFrame::promptSavePath(const std::string &suggested,int command) {
+        const auto fallback = command == CmdSaveCopy ? "保存副本" : command == CmdRenameFile ? "重命名文件" : "保存文件";
+        const auto result = FileDialog({nativeCommandString(app_.settings(),command,fallback),{},suggested,"所有文件 (*.*)|*.*",true});
         return result.accepted && !result.paths.empty() ? result.paths.front() : std::string();
     }
 
+bool MainFrame::promptRenameTab(const std::string &suggested,std::string &name) {
+        return promptNativeTabName(this,app_.settings(),suggested,name);
+    }
+
 SaveChoice MainFrame::askSave(const std::string &name)  {
-        auto message = dialogItem(app_.settings(),"DoSaveOrNot",1761,"是否保存对“$STR_REPLACE$”的更改？");
-        const auto placeholder = message.find("$STR_REPLACE$");
-        if (placeholder != std::string::npos) message.replace(placeholder,13,name);
-        wxMessageDialog dialog(this,W(message),W(dialogAttribute(app_.settings(),"DoSaveOrNot","title","NotepadSharp")),
-            wxYES_NO|wxCANCEL|wxICON_QUESTION);
-        dialog.SetYesNoCancelLabels(W(dialogItem(app_.settings(),"DoSaveOrNot",6,"保存")),
-            W(dialogItem(app_.settings(),"DoSaveOrNot",7,"不保存")),W(dialogItem(app_.settings(),"DoSaveOrNot",2,"取消")));
-        const int result=dialog.ShowModal();
+        const int result = askNativeDocumentSave(this,app_.settings(),name);
         return result==wxID_YES?SaveChoice::Save:result==wxID_NO?SaveChoice::Discard:SaveChoice::Cancel;
     }
 
+SaveChoice MainFrame::askReloadDocument(const NativeMessage &message,const std::string &) {
+        return showNativeMessage(this,message,wxYES_NO|wxICON_WARNING) == wxID_YES ?
+            SaveChoice::Discard : SaveChoice::Cancel;
+    }
+
+bool MainFrame::askEncodingSave(const NativeMessage &message,const std::string &) {
+        return showNativeMessage(this,message,wxYES_NO|wxICON_QUESTION) == wxID_YES;
+    }
+
+bool MainFrame::askEncodingLoss(const NativeMessage &message) {
+        return showNativeMessage(this,message,wxYES_NO|wxICON_QUESTION) == wxID_YES;
+    }
+
 SaveAllChoice MainFrame::askSaveAll(size_t dirtyTabs)  {
-        wxMessageDialog dialog(this,W(dialogItem(app_.settings(),"DoSaveAll",1766,
+        NativeMessageDialog dialog(this,W(dialogItem(app_.settings(),"DoSaveAll",1766,
             U(wxString::Format("是否保存全部 %zu 个已修改的标签？",dirtyTabs)))),
             W(dialogAttribute(app_.settings(),"DoSaveAll","title","全部保存")),wxYES_NO|wxCANCEL|wxICON_QUESTION);
+        dialog.SetLayoutDirection(nativeInterfaceRightToLeft(app_.settings()) ? wxLayout_RightToLeft : wxLayout_LeftToRight);
         dialog.SetYesNoCancelLabels(W(dialogItem(app_.settings(),"DoSaveAll",6,"保存")),
             W(dialogItem(app_.settings(),"DoSaveAll",4,"保存并不再询问")),W(dialogItem(app_.settings(),"DoSaveAll",7,"取消")));
         const int result = dialog.ShowModal();
@@ -1452,7 +1491,9 @@ bool MainFrame::saveAllEditors()  {
         return true;
     }
 
-void MainFrame::alert(const std::string &message)  { wxMessageBox(W(message),"NotepadSharp",wxOK|wxICON_INFORMATION,this); }
+void MainFrame::alert(const std::string &message)  {
+        showNativeMessage(this,{"NotepadSharp",message,nativeInterfaceRightToLeft(app_.settings())});
+    }
 
 void MainFrame::alertMessage(const NativeMessage &message)  { showNativeMessage(this,message); }
 
@@ -1541,6 +1582,8 @@ SearchResultsPanel *MainFrame::CreateResultFinder() {
             [this] { app_.cancelBackground(); },
             [this,live] { if (*live) RemoveResultFinder(live->get()); });
         *live = finder;
+        finder->setVolatile(true);
+        finder->setOpenPaths([this](const auto &paths) { for (const auto &path : paths) OpenInput(path); });
         finder->SetName("independent_search_results");
         finder->setSettings(app_.settings());
         finder->resultControl()->SetLayoutDirection(results_->resultControl()->GetLayoutDirection());
@@ -1612,13 +1655,36 @@ GoToRequest MainFrame::promptGotoPosition(uint64_t currentLine,uint64_t lines,ui
     }
 
 std::string MainFrame::promptText(const std::string &title,const std::string &initial)  {
-        wxTextEntryDialog dialog(this,W(title),"NotepadSharp",W(initial));
+        LanguageWindow<wxTextEntryDialog> dialog(this,W(title),"NotepadSharp",W(initial));
+        dialog.SetLayoutDirection(GetLayoutDirection());
         return dialog.ShowModal() == wxID_OK ? U(dialog.GetValue()) : std::string();
+    }
+
+void MainFrame::promptMacroSave(
+        const std::function<bool(const std::string &,const std::string &,std::string &)> &save) {
+        ShortcutSaveDialog dialog(this,app_.settings(),[&](const std::string &name,const std::string &key,std::string &error) {
+            if (!key.empty()) {
+                wxAcceleratorEntry entry;
+                if (!shortcutEntry(W(key),wxID_ANY,entry)) { error = "快捷键格式无效。"; return false; }
+            }
+            return save(name,key,error);
+        },[this](const std::string &key) {
+            if (key.empty()) return wxString();
+            auto candidate = app_.settings();
+            ImportedShortcut binding; binding.macro = "当前宏"; binding.keys = {key};
+            ShortcutCommand command{3900,"当前宏","",candidate.importedShortcuts.size()};
+            candidate.importedShortcuts.push_back(std::move(binding));
+            auto commands = shortcutCommands_; commands.push_back(std::move(command));
+            return shortcutConflictText(commands,candidate,3900);
+        },"保存当前宏");
+        dialog.SetName("macro_save");
+        dialog.ShowModal();
     }
 
 int MainFrame::chooseItem(const std::string &title,const std::vector<std::string> &items)  {
         wxArrayString choices; for (const auto &item : items) choices.Add(W(item));
-        wxSingleChoiceDialog dialog(this,W(title),"NotepadSharp",choices);
+        LanguageWindow<wxSingleChoiceDialog> dialog(this,W(title),"NotepadSharp",choices);
+        dialog.SetLayoutDirection(GetLayoutDirection());
         return dialog.ShowModal() == wxID_OK ? dialog.GetSelection() : -1;
     }
 
@@ -1636,7 +1702,7 @@ std::string MainFrame::clipboardText()  {
     }
 
 int MainFrame::promptNumber(const std::string &title,int initial,int maximum)  {
-        wxNumberEntryDialog dialog(this,W(title+" (1-"+std::to_string(maximum)+")"),"行号：",W(title),initial,1,std::max(1,maximum));
+        LanguageWindow<wxNumberEntryDialog> dialog(this,W(title+" (1-"+std::to_string(maximum)+")"),"行号：",W(title),initial,1,std::max(1,maximum));
         return dialog.ShowModal()==wxID_OK?static_cast<int>(dialog.GetValue()):0;
     }
 
@@ -1652,17 +1718,37 @@ int MainFrame::defaultEol() const  {
 
 std::string MainFrame::stateDirectory() const  { return stateDirectory_.empty() ? U(wxStandardPaths::Get().GetUserConfigDir()+"/NotepadSharp") : stateDirectory_; }
 
-bool MainFrame::askReloadExternal(const std::string &message)  { return wxMessageBox(W(message),"磁盘文件已变化",wxYES_NO|wxICON_QUESTION|wxNO_DEFAULT,this)==wxYES; }
-
-bool MainFrame::askKeepAbsentSessionFiles(const std::string &path,bool manual)  {
-        const auto note = manual ? "\n拒绝保留或以后关闭这些标签，不会修改手动保存的会话文件。" :
-            "\n拒绝保留或以后关闭这些标签，会在退出时从自动保存的会话中移除。";
-        return wxMessageBox(W("会话中的部分文件暂时无法访问。是否为它们保留空白、只读标签？"
-            "\n文件重新出现时可重新载入。\n"+path+note),"会话文件无法访问",
-            wxYES_NO|wxICON_QUESTION|wxYES_DEFAULT,this) == wxYES;
+bool MainFrame::askReloadExternal(const std::string &message) {
+        return askReloadExternal(nativeMessage(app_.settings(),"DoReloadOrNotAndLooseChange",
+            "磁盘文件已变化",message),true);
     }
 
-bool MainFrame::askOverwriteExternal(const std::string &message)  { return wxMessageBox(W(message),"确认覆盖外部修改",wxYES_NO|wxICON_WARNING|wxNO_DEFAULT,this)==wxYES; }
+bool MainFrame::askReloadExternal(const NativeMessage &message,bool dirty) {
+        return showNativeMessage(this,message,wxYES_NO|
+            (dirty ? wxICON_WARNING|wxNO_DEFAULT : wxICON_QUESTION|wxYES_DEFAULT)) == wxID_YES;
+    }
+
+bool MainFrame::askKeepExternalFile(const NativeMessage &message) {
+        return showNativeMessage(this,message,wxYES_NO|wxICON_QUESTION|wxYES_DEFAULT) == wxID_YES;
+    }
+
+bool MainFrame::askKeepAbsentSessionFiles(const std::string &path,bool manual)  {
+        const std::string note = manual ? "\n拒绝保留或以后关闭这些标签，不会修改手动保存的会话文件。" :
+            "\n拒绝保留或以后关闭这些标签，会在退出时从自动保存的会话中移除。";
+        return showNativeMessage(this,nativeMessage(app_.settings(),
+            manual ? "FileInaccessibleUserSession" : "FileInaccessibleDefaultSessionXml",
+            "会话文件无法访问","会话中的部分文件暂时无法访问。是否为它们保留空白、只读标签？"
+            "\n文件重新出现时可重新载入。\n$STR_REPLACE$"+note,0,&path),
+            wxYES_NO|wxICON_QUESTION|wxYES_DEFAULT) == wxID_YES;
+    }
+
+bool MainFrame::askOverwriteExternal(const std::string &message) {
+        return askOverwriteExternal(nativeMessage(app_.settings(),"ConfirmOverwriteExternal","确认覆盖外部修改",message));
+    }
+
+bool MainFrame::askOverwriteExternal(const NativeMessage &message) {
+        return showNativeMessage(this,message,wxYES_NO|wxICON_WARNING|wxNO_DEFAULT) == wxID_YES;
+    }
 
 void MainFrame::setFullScreen(bool enabled)  { ShowFullScreen(enabled); }
 
@@ -1788,6 +1874,13 @@ bool MainFrame::openSpecialFile(const std::string &path)  {
     }
 
 bool MainFrame::hasSpecialEditors() const  { return !diskDocs_.empty(); }
+
+std::vector<DocumentInfo> MainFrame::specialDocuments() const {
+        std::vector<DocumentInfo> result;
+        for (const auto &[id,frame] : diskDocs_) if (!frame->IsBeingDeleted())
+            result.push_back({id,frame->bufferName(),frame->path(),{},frame->hasUnsavedChanges(),frame->pinned(),frame->tabColor()});
+        return result;
+    }
 
 bool MainFrame::restorePagedVersion(const VersionHistory &store,const HistoryEntry &entry,std::string &error)  {
         std::unique_ptr<DiskDocument> restored;
@@ -2055,7 +2148,7 @@ std::vector<PagedSession> MainFrame::pagedSessions(bool snapshot)  {
                 state.tabs = Placement(order[index],snapshot);
                 state.horizontal = dualHorizontal_;
                 state.synchronization = sync_; state.syncScroll = sync_.vertical;
-                if (!state.path.empty()) states.push_back(state);
+                if (!state.path.empty() || (snapshot && !state.bufferName.empty())) states.push_back(state);
             }
         }
         return states;
@@ -2191,13 +2284,16 @@ DiskEditorFrame *MainFrame::OpenDiskEditor(const std::string &path,bool hex,bool
         }
         const int id = nextId_++;
         auto *frame = new DiskEditorFrame(tabs_,path,DiskCacheRoot(),hex,recovery,line,column,&app_,tools_.print);
+        frame->setFileDialogHandler([this](const auto &request) {
+            return fileDialogHandler_ ? fileDialogHandler_(request) : showWorkflowDialog(this,request);
+        });
         if (app_.globalReadOnly()) frame->setUserReadOnly(true);
         diskDocs_[id] = frame;
         frame->connectHost([this,id,frame] {
             setTabTitle(id,frame->title());
             setTabDecoration(id,frame->pinned(),frame->tabColor());
             if (ActiveDisk() == frame) {
-                SetEditorTitle(W(frame->title()+" — NotepadSharp"));
+                SetEditorTitle(W(frame->windowTitle()));
                 const auto key = frame->navigationKey();
                 if (diskNavigationKey_ != key) {
                     diskNavigationKey_ = key; navigationDirty_ = true; workspace_->invalidateSymbols();
@@ -2215,7 +2311,7 @@ DiskEditorFrame *MainFrame::OpenDiskEditor(const std::string &path,bool hex,bool
             });
         if (app_.macroRecording()) frame->setSharedMacroRecording(true);
         frame->views()->setKeyboardRouter([this](wxKeyEvent &e) {
-            return routeEditorShortcut(shortcutCommands_,keyboardSettings_,e,[this](int command) {
+            return routeEditorShortcut(keyboardShortcuts_,e,[this](int command) {
                 CallAfter([this,command] { wxCommandEvent event(wxEVT_MENU,command); OnMenu(event); });
             });
         });
@@ -2363,6 +2459,11 @@ void MainFrame::ApplyInterfaceSettings(const EditorSettings &settings) {
         caption(workspace_ ? workspace_->functionPanel() : nullptr,"Panels/FunctionList/PanelTitle","函数列表");
         caption(characterPanel_,"Panels/AsciiInsertion/PanelTitle","字符面板");
         caption(clipboardPanel_,"Panels/ClipboardHistory/PanelTitle","剪贴板历史");
+        for (size_t n = 0;n < 3;++n) if (auto *panel = projectPanels_[n]) {
+            panel->ConfigureLanguage(settings);
+            projectManager_.GetPane(panel).Caption(W(dialogAttribute(settings,
+                "Panels/ProjectManager/PanelTitle","name","项目面板")+" "+std::to_string(n+1)));
+        }
         projectManager_.Update();
         auto *bar = MenuBar(); if (!bar) return;
         if (defaultMenuTitles_.empty())
@@ -2374,7 +2475,7 @@ void MainFrame::ApplyInterfaceSettings(const EditorSettings &settings) {
         std::function<void(wxMenu *)> visit = [&](wxMenu *menu) {
             for (auto *item : menu->GetMenuItems()) {
                 if (item->GetSubMenu()) visit(item->GetSubMenu());
-                if (item->IsSeparator()) continue;
+                if (item->IsSeparator() || macroCommands_.count(item->GetId())) continue;
                 defaultMenuLabels_.emplace(item->GetId(),item->GetItemLabel().BeforeFirst('\t'));
                 auto label = defaultMenuLabels_.at(item->GetId());
                 if (const auto key = submenuKeys_.find(item->GetId()); key != submenuKeys_.end()) {
@@ -2428,6 +2529,14 @@ void MainFrame::InsertPanelText(const std::string &text) {
 void MainFrame::ToggleUtilityPane(wxWindow *panel) {
         if (distractionFree_) toggleDistractionFree();
         auto &pane = projectManager_.GetPane(panel); pane.Show(!pane.IsShown()); projectManager_.Update(); UpdateViewMenu();
+    }
+
+void MainFrame::FocusUtilityPane(wxWindow *panel,wxWindow *target) {
+        ++tabChangeSerial_;
+        if (distractionFree_) toggleDistractionFree();
+        projectManager_.GetPane(panel).Show(true);
+        projectManager_.Update(); UpdateViewMenu();
+        target->SetFocus();
     }
 
 void MainFrame::UpdateDistractionPadding() {
@@ -2569,6 +2678,20 @@ void MainFrame::RefreshRunMenu() {
         }
     }
 
+void MainFrame::RefreshMacroMenu() {
+        if (!macroMenu_) return;
+        for (auto *item : macroItems_) macroMenu_->Destroy(item);
+        macroItems_.clear(); macroCommands_.clear(); macroIds_.clear();
+        const auto names = app_.macroNames();
+        if (!names.empty()) macroItems_.push_back(macroMenu_->AppendSeparator());
+        for (const auto &name : names) {
+            macroIds_.push_back(wxWindow::NewControlId());
+            const int id = macroIds_.back();
+            auto label = W(name); label.Replace("&","&&");
+            macroItems_.push_back(macroMenu_->Append(id,label)); macroCommands_[id] = name;
+        }
+    }
+
 std::string MainFrame::ToolSettingsPath() const {
         return (std::filesystem::u8path(stateDirectory()) / "tools.nst").u8string();
     }
@@ -2605,9 +2728,10 @@ bool MainFrame::SaveRunCommand(const std::string &command,const std::string &nam
             error = "命令名称重复、命令无效或配置超过资源预算。"; return false;
         }
         PrepareShortcutCommands(candidateSettings);
-        const bool conflicts = shortcutConflicts(shortcutCommands_,candidateSettings);
+        wxString invalidKey;
+        const bool invalid = shortcutInvalid(shortcutCommands_,candidateSettings,&invalidKey);
         InstallShortcuts();
-        if (conflicts) { error = "快捷键与现有绑定冲突，请选择其他快捷键。"; return false; }
+        if (invalid) { error = "快捷键格式无效："+U(invalidKey); return false; }
         std::string serialized,approval;
         ConfigurationPublication publication,receipt;
         if (!serializeToolSettings(candidateTools,serialized,error,candidateSettings.resources) ||
@@ -2635,6 +2759,14 @@ void MainFrame::ShowRunDialog() {
             return LaunchRunInvocation(tool,invocation,error);
         },[this](const std::string &command,const std::string &name,const std::string &key,std::string &error) {
             return SaveRunCommand(command,name,key,error);
+        },[this](const std::string &key) {
+            if (key.empty()) return wxString();
+            auto candidate = app_.settings();
+            ImportedShortcut binding; binding.tool = "运行命令"; binding.keys = {key};
+            ShortcutCommand command{3900,"运行命令","",candidate.importedShortcuts.size()};
+            candidate.importedShortcuts.push_back(std::move(binding));
+            auto commands = shortcutCommands_; commands.push_back(std::move(command));
+            return shortcutConflictText(commands,candidate,3900);
         });
         runDialog_->Configure(app_.settings()); runDialog_->Show(); runDialog_->Raise(); runDialog_->FocusCommand();
     }
@@ -2769,7 +2901,7 @@ void MainFrame::PrintDocument(bool preview,bool prompt ) {
         const auto selected = app_.activeSelection(limit);
         std::string text = selected,error,name;
         if (selected.empty() && !SnapshotDocument(id,text,error,limit)) { alert(error); return; }
-        for (const auto &doc : app_.documents()) if (doc.id == id) name = doc.name;
+        name = app_.documentBufferName(id);
         if (!selected.empty()) name += "（选区）";
         const auto settings = app_.settings();
         const auto font = W(settings.fontFace.empty() ? monoFont() : settings.fontFace);
@@ -2779,7 +2911,7 @@ void MainFrame::PrintDocument(bool preview,bool prompt ) {
         },begin,static_cast<int>(text.size()));
         auto makePrintout = [&] {
             const auto tool = app_.toolContext();
-            PrintContext context; context.file = CurrentFilePath(); context.selection = tool.selection;
+            PrintContext context; context.file = tool.file.empty() ? tool.bufferName : tool.file; context.selection = tool.selection;
             context.word = tool.word; context.lineText = tool.lineText; context.line = tool.line-1; context.column = tool.column-1;
             context.appPath = U(wxStandardPaths::Get().GetExecutablePath());
             context.sourceLineOffset = send(id,SCI_LINEFROMPOSITION,begin,0);
@@ -2797,7 +2929,7 @@ void MainFrame::PrintDocument(bool preview,bool prompt ) {
             std::unique_ptr<TextPrintout> printout(makePrintout());
             wxPrinter printer(&data);
             if (!printer.Print(this,printout.get(),prompt) && wxPrinter::GetLastError() == wxPRINTER_ERROR)
-                alert("打印失败，请检查打印机及页面边距。");
+                showNativePrintError(this,app_.settings());
             else pageSetup_.SetPrintData(printer.GetPrintDialogData().GetPrintData());
         }
     }
@@ -2826,6 +2958,20 @@ void MainFrame::PersistWorkspace() {
 
 ProjectTreePanel *MainFrame::ActiveProjectPanel() const { return projectPanels_[activeProjectPanel_]; }
 
+bool MainFrame::ConfirmProjectRemoval(size_t project,size_t node,const Workspace *source) {
+        const auto &projects = (source ? *source : ActiveProjectPanel()->workspace()).projects();
+        if (project >= projects.size() || (node != SIZE_MAX && node >= projects[project].nodes.size())) return false;
+        const auto &nodes = projects[project].nodes;
+        const bool file = node != SIZE_MAX && !nodes[node].path.empty();
+        const bool children = node == SIZE_MAX ? !nodes.empty() || !projects[project].roots.empty() :
+            std::any_of(nodes.begin(),nodes.end(),[&](const auto &child) { return child.parent == node; });
+        if (!file && !children) return true;
+        return showNativeMessage(this,nativeMessage(app_.settings(),file ? "ProjectPanelRemoveFileFromProject" :
+            "ProjectPanelRemoveFolderFromProject",file ? "从项目移除文件" : "从项目移除文件夹",
+            file ? "确定从项目中移除此文件吗？" : "所有子项都将被移除。\n确定从项目中移除此文件夹吗？"),
+            wxYES_NO) == wxID_YES;
+    }
+
 std::string MainFrame::ProjectSettingsPath(size_t panel) const {
         return (std::filesystem::u8path(stateDirectory())/("project-panel-"+std::to_string(panel+1)+".xml")).u8string();
     }
@@ -2834,6 +2980,39 @@ void MainFrame::PersistProjectPanel(size_t panel) {
         if (!app_.canWriteState() || projectPanels_[panel]->corrupt()) return;
         std::string error;
         if (!projectPanels_[panel]->workspace().save(ProjectSettingsPath(panel),error)) setStatus(error);
+    }
+
+bool MainFrame::SaveProjectWorkspace(bool choosePath,bool copy) {
+        auto *panel = ActiveProjectPanel();
+        auto path = panel->source();
+        if (choosePath || copy || path.empty()) {
+            const auto extension = app_.settings().workspaceExtension;
+            const auto current = std::filesystem::u8path(path);
+            const auto result = FileDialog({panel->commandLabel(copy ? CmdWorkspaceSaveCopy :
+                choosePath ? CmdWorkspaceSaveAs : CmdWorkspaceSave,"保存项目工作区"),current.parent_path().u8string(),
+                path.empty() ? "workspace"+workflowExtension(extension,".xml") : current.filename().u8string(),
+                workflowFilter("项目工作区",extension,".xml"),true});
+            if (!result.accepted || result.paths.empty()) return false;
+            path = workflowSavePath(result.paths.front(),extension,".xml");
+        }
+        if (!panel->saveWorkspace(path,copy)) {
+            const auto title=panel->source().empty() ? U(projectManager_.GetPane(panel).caption) :
+                std::filesystem::u8path(panel->source()).filename().u8string();
+            showNativeMessage(this,nativeMessage(app_.settings(),"ProjectPanelSaveError",title,
+                "写入工作区文件时发生错误。\n工作区尚未保存。",0,&title),wxOK|wxICON_ERROR);
+            return false;
+        }
+        PersistProjectPanel(activeProjectPanel_);
+        return true;
+    }
+
+bool MainFrame::ApproveProjectWorkspaceReplacement(bool creating) {
+        if (!ActiveProjectPanel()->dirty()) return true;
+        const auto answer = showNativeMessage(this,nativeMessage(app_.settings(),
+            creating ? "ProjectPanelNewDoSaveDirtyWsOrNot" : "ProjectPanelOpenDoSaveDirtyWsOrNot",
+            creating ? "新建工作区" : "打开工作区","当前工作区已修改，是否先保存？"),
+            wxYES_NO|wxCANCEL|wxICON_QUESTION);
+        return answer == wxID_NO || (answer == wxID_YES && SaveProjectWorkspace());
     }
 
 void MainFrame::ShowProjectPanel(size_t panel,bool show) {
@@ -2856,6 +3035,18 @@ size_t MainFrame::ChooseProject() {
         if (labels.empty()) { setStatus("请先新建项目。"); return SIZE_MAX; }
         const int index = chooseItem("选择项目",labels);
         return index < 0 ? SIZE_MAX : static_cast<size_t>(index);
+    }
+
+size_t MainFrame::ChooseWorkspaceProject() {
+        const auto &projects = workspace_->workspace().projects();
+        const auto selected = workspace_->selectedProject();
+        if (selected < projects.size()) return selected;
+        if (projects.size() == 1) return 0;
+        if (projects.empty()) { setStatus("请先在文件夹侧栏新建项目。"); return SIZE_MAX; }
+        std::vector<std::string> names; for (const auto &project : projects) names.push_back(project.name);
+        const auto selectedIndex = chooseItem("选择文件夹侧栏项目",names);
+        return selectedIndex >= 0 && static_cast<size_t>(selectedIndex) < projects.size() ?
+            static_cast<size_t>(selectedIndex) : SIZE_MAX;
     }
 
 void MainFrame::ApplyViews() {
@@ -2928,7 +3119,11 @@ void MainFrame::LoadWindowSettings() {
             const auto source=U(config.Read(wxString::Format("projectSource%zu",i),""));
             const auto settings=ProjectSettingsPath(i);
             if (std::filesystem::exists(std::filesystem::u8path(settings),ec)) {
-                projectPanels_[i]->setCorrupt(!projectPanels_[i]->loadWorkspace(settings));
+                const auto key = wxString::Format("projectDirty%zu",i);
+                std::optional<bool> dirty;
+                if (config.HasEntry(key)) dirty = config.ReadBool(key,false);
+                projectPanels_[i]->setCorrupt(!projectPanels_[i]->restoreWorkspace(settings,source == settings ? "" : source,
+                    dirty));
             } else if (!source.empty()) projectPanels_[i]->setCorrupt(!projectPanels_[i]->loadWorkspace(source));
             projectManager_.GetPane(projectPanels_[i]).Show(config.ReadBool(wxString::Format("projectShown%zu",i),false));
         }
@@ -2952,6 +3147,7 @@ void MainFrame::SaveWindowSettings() {
         config.Write("projectLayout",projectManager_.SavePerspective());
         for (size_t i=0;i<3;++i) {
             config.Write(wxString::Format("projectSource%zu",i),W(projectPanels_[i]->source()));
+            config.Write(wxString::Format("projectDirty%zu",i),projectPanels_[i]->dirty());
             config.Write(wxString::Format("projectShown%zu",i),projectManager_.GetPane(projectPanels_[i]).IsShown());
             PersistProjectPanel(i);
         }
@@ -2966,7 +3162,8 @@ void MainFrame::CollectShortcuts() {
         std::function<void(wxMenu *)> visit = [&](wxMenu *menu) {
             for (auto *item : menu->GetMenuItems()) {
                 if (item->IsSubMenu()) visit(item->GetSubMenu());
-                else if (!item->IsSeparator() && item->GetId() > 0 && !runCommands_.count(item->GetId())) {
+                else if (!item->IsSeparator() && item->GetId() > 0 &&
+                    !runCommands_.count(item->GetId()) && !macroCommands_.count(item->GetId())) {
                     const auto label = item->GetItemLabel();
                     auto &command = commands[item->GetId()];
                     command.id = item->GetId();
@@ -2982,13 +3179,59 @@ void MainFrame::CollectShortcuts() {
             {CmdNextResult,"F4"},{CmdPrevResult,"Shift+F4"},{CmdToggleBookmark,"Ctrl+F2"},
             {CmdNextBookmark,"F2"},{CmdPrevBookmark,"Shift+F2"},{CmdMacroStart,"Ctrl+Shift+R"},
             {CmdMacroPlay,"Ctrl+Shift+P"},{CmdReopenClosed,"Ctrl+Shift+T"}}) commands[id].defaultKey = key;
-        for (auto &[id,command] : commands) shortcutCommands_.push_back(std::move(command));
+        for (const auto &definition : originalMenuShortcuts()) {
+            const auto found = commands.find(nppMenuCommand(definition.originalCommand));
+            if (found != commands.end() && !definition.keys.empty()) {
+                auto &command = found->second;
+                command.defaultKeys.insert(command.defaultKeys.end(),definition.keys.begin(),definition.keys.end());
+                command.defaultKey = definition.keys.back();
+            }
+        }
+        for (auto &[id,command] : commands) {
+            if (command.defaultKeys.size() > 1) {
+                const auto keys = command.defaultKeys;
+                for (size_t n = 0;n < keys.size();++n) {
+                    auto slot = command;
+                    slot.nth = static_cast<int>(n); slot.menuSlots = keys.size();
+                    slot.defaultKey = keys[n]; slot.defaultKeys = {keys[n]};
+                    shortcutCommands_.push_back(std::move(slot));
+                }
+            } else shortcutCommands_.push_back(std::move(command));
+        }
+        size_t editorIndex = 0;
+        for (const auto &definition : originalEditorShortcuts()) {
+            const int menu = nppMenuCommand(definition.originalCommand);
+            auto found = std::find_if(shortcutCommands_.begin(),shortcutCommands_.end(),
+                [&](const auto &command) { return menu && command.id == menu; });
+            if (definition.message == SCI_SELECTIONDUPLICATE)
+                found = std::find_if(shortcutCommands_.begin(),shortcutCommands_.end(),
+                    [](const auto &command) { return command.id == CmdDuplicateLine; });
+            if (found != shortcutCommands_.end()) {
+                if (!definition.keys.empty()) {
+                    found->message = definition.message;
+                    found->defaultKeys = definition.keys;
+                    found->defaultKey = definition.keys.front();
+                }
+            } else {
+                ShortcutCommand command{3400+static_cast<int>(editorIndex),W(definition.label),""};
+                command.message = definition.message;
+                command.defaultKeys = definition.keys;
+                command.nativeDefault = true;
+                command.nth = -1;
+                shortcutCommands_.push_back(std::move(command));
+            }
+            ++editorIndex;
+        }
         defaultShortcutCommands_ = shortcutCommands_;
     }
 
 void MainFrame::PrepareShortcutCommands(const EditorSettings &settings) {
         CollectShortcuts();
         importedCommands_.clear(); importedIds_.clear();
+        for (const auto &command : shortcutCommands_) if (command.nativeDefault) {
+            ImportedShortcut binding; binding.message = command.message;
+            importedCommands_[command.id] = std::move(binding);
+        }
         for (size_t n = 0;n < settings.importedShortcuts.size();++n) {
             const auto &binding = settings.importedShortcuts[n];
             if (binding.command) {
@@ -3001,75 +3244,78 @@ void MainFrame::PrepareShortcutCommands(const EditorSettings &settings) {
                 }
                 continue;
             }
+            if (binding.message) {
+                const auto found = std::find_if(shortcutCommands_.begin(),shortcutCommands_.end(),
+                    [&](const auto &command) { return command.message == binding.message; });
+                if (found != shortcutCommands_.end()) {
+                    found->importedIndex = n;
+                    if (found->nativeDefault) importedCommands_[found->id] = binding;
+                    continue;
+                }
+            }
             importedIds_.push_back(wxWindow::NewControlId());
             const int id = importedIds_.back();
             importedCommands_[id] = binding;
             ShortcutCommand command{id,!binding.tool.empty() ? W(binding.tool) :
                 binding.macro.empty() ? wxString::Format("编辑器消息 %u",binding.message) : W(binding.macro),""};
             command.importedIndex = n;
+            command.message = binding.message;
             command.retiredKeys = OriginalEditorKeys(binding.message);
             shortcutCommands_.push_back(std::move(command));
         }
+        std::stable_sort(shortcutCommands_.begin(),shortcutCommands_.end(),[&](const auto &a,const auto &b) {
+            return shortcutPriority(a,settings) < shortcutPriority(b,settings);
+        });
     }
 
 void MainFrame::InstallShortcuts() {
         const auto settings = app_.settings();
         PrepareShortcutCommands(settings);
         std::vector<wxAcceleratorEntry> entries;
-        const bool invalid = shortcutConflicts(shortcutCommands_,settings);
-        keyboardSettings_ = settings;
-        if (invalid) { keyboardSettings_.shortcuts.clear(); keyboardSettings_.importedShortcuts.clear(); }
+        keyboardShortcuts_ = resolveShortcuts(shortcutCommands_,settings);
+        for (const auto &[key,binding] : keyboardShortcuts_.bindings)
+            if (!binding.native) entries.push_back(binding.entry);
         for (const auto &command : shortcutCommands_) {
-            const auto keys = shortcutKeys(command,keyboardSettings_);
+            const auto keys = shortcutKeys(command,settings);
             const auto key = keys.empty() ? wxString() : keys[0];
-            for (const auto &binding : keys) {
-                wxAcceleratorEntry entry;
-                if (shortcutEntry(binding,command.id,entry)) entries.push_back(entry);
-            }
             if (auto *item = MenuBar()->FindItem(command.id))
-                item->SetItemLabel(command.label + (key.empty() ? wxString() : "\t"+key));
+                item->SetItemLabel(shortcutMenuLabel(command.label,key,command.id,keyboardShortcuts_));
         }
         SetAcceleratorTable(wxAcceleratorTable(static_cast<int>(entries.size()),entries.data()));
-        for (const auto &[id,name] : runCommands_) {
-            wxString key;
-            for (const auto &binding : keyboardSettings_.importedShortcuts)
-                if (binding.tool == name && !binding.keys.empty()) { key = W(binding.keys.front()); break; }
-            if (auto *item = runMenu_->FindItem(id)) item->SetItemLabel(W(name)+(key.empty() ? wxString() : "\t"+key));
+        using NamedKey = std::pair<wxString,int>;
+        std::map<std::string,NamedKey> runKeys,macroKeys;
+        for (const auto &command : shortcutCommands_) {
+            if (command.importedIndex >= settings.importedShortcuts.size()) continue;
+            const auto &binding = settings.importedShortcuts[command.importedIndex];
+            if (binding.keys.empty()) continue;
+            if (!binding.tool.empty()) runKeys.emplace(binding.tool,NamedKey{W(binding.keys.front()),command.id});
+            if (!binding.macro.empty()) macroKeys.emplace(binding.macro,NamedKey{W(binding.keys.front()),command.id});
         }
-        if (invalid) setStatus("已忽略无效或冲突的快捷键配置，使用默认快捷键。");
+        const auto labelNamed = [&](wxMenu *menu,const auto &commands,const auto &keys) {
+            if (!menu) return;
+            std::function<void(wxMenu *)> visit = [&](wxMenu *current) {
+                for (auto *item : current->GetMenuItems()) {
+                    if (auto *child = item->GetSubMenu()) visit(child);
+                    const auto command = commands.find(item->GetId());
+                    if (command == commands.end()) continue;
+                    const auto found = keys.find(command->second);
+                    auto label = W(command->second); label.Replace("&","&&");
+                    item->SetItemLabel(shortcutMenuLabel(label,found == keys.end() ? wxString() : found->second.first,
+                        found == keys.end() ? command->first : found->second.second,keyboardShortcuts_));
+                }
+            };
+            visit(menu);
+        };
+        labelNamed(runMenu_,runCommands_,runKeys); labelNamed(macroMenu_,macroCommands_,macroKeys);
+        const auto conflict = shortcutConflictText(shortcutCommands_,settings);
+        if (!conflict.empty()) setStatus(U(conflict));
+        else if (shortcutInvalid(shortcutCommands_,settings)) setStatus("快捷键配置中存在无效格式；其它绑定仍生效。");
     }
 
  std::vector<wxString> MainFrame::OriginalEditorKeys(unsigned message) {
-        static const std::map<unsigned,std::vector<wxString>> keys = {
-            {SCI_LINEDOWN,{"Down"}},{SCI_LINEDOWNEXTEND,{"Shift+Down"}},{SCI_LINEDOWNRECTEXTEND,{"Alt+Shift+Down"}},
-            {SCI_LINEUP,{"Up"}},{SCI_LINEUPEXTEND,{"Shift+Up"}},{SCI_LINEUPRECTEXTEND,{"Alt+Shift+Up"}},
-            {SCI_LINESCROLLDOWN,{"Ctrl+Down"}},{SCI_LINESCROLLUP,{"Ctrl+Up"}},
-            {SCI_CHARLEFT,{"Left"}},{SCI_CHARLEFTEXTEND,{"Shift+Left"}},{SCI_CHARLEFTRECTEXTEND,{"Alt+Shift+Left"}},
-            {SCI_CHARRIGHT,{"Right"}},{SCI_CHARRIGHTEXTEND,{"Shift+Right"}},{SCI_CHARRIGHTRECTEXTEND,{"Alt+Shift+Right"}},
-            {SCI_WORDLEFT,{"Ctrl+Left"}},{SCI_WORDLEFTEXTEND,{"Ctrl+Shift+Left"}},
-            {SCI_WORDRIGHT,{"Ctrl+Right"}},{SCI_WORDRIGHTENDEXTEND,{"Ctrl+Shift+Right"}},
-            {SCI_VCHOMEWRAP,{"Home"}},{SCI_VCHOMEWRAPEXTEND,{"Shift+Home"}},{SCI_VCHOMERECTEXTEND,{"Alt+Shift+Home"}},
-            {SCI_HOME,{"Home"}},{SCI_HOMEEXTEND,{"Shift+Home"}},{SCI_VCHOME,{"Home"}},{SCI_VCHOMEEXTEND,{"Shift+Home"}},
-            {SCI_LINEENDWRAP,{"End"}},{SCI_LINEENDWRAPEXTEND,{"Shift+End"}},{SCI_LINEENDRECTEXTEND,{"Alt+Shift+End"}},
-            {SCI_LINEEND,{"End"}},{SCI_LINEENDEXTEND,{"Shift+End"}},
-            {SCI_DOCUMENTSTART,{"Ctrl+Home"}},{SCI_DOCUMENTSTARTEXTEND,{"Ctrl+Shift+Home"}},
-            {SCI_DOCUMENTEND,{"Ctrl+End"}},{SCI_DOCUMENTENDEXTEND,{"Ctrl+Shift+End"}},
-            {SCI_PAGEUP,{"PgUp"}},{SCI_PAGEUPEXTEND,{"Shift+PgUp"}},{SCI_PAGEUPRECTEXTEND,{"Alt+Shift+PgUp"}},
-            {SCI_PAGEDOWN,{"PgDn"}},{SCI_PAGEDOWNEXTEND,{"Shift+PgDn"}},{SCI_PAGEDOWNRECTEXTEND,{"Alt+Shift+PgDn"}},
-            {SCI_DELETEBACK,{"Back","Shift+Back"}},{SCI_DELWORDLEFT,{"Ctrl+Back"}},{SCI_DELWORDRIGHT,{"Ctrl+Delete"}},
-            {SCI_DELLINELEFT,{"Ctrl+Shift+Back"}},{SCI_DELLINERIGHT,{"Ctrl+Shift+Delete"}},
-            {SCI_LINECUT,{"Ctrl+L"}},{SCI_LINEDELETE,{"Ctrl+Shift+L"}},{SCI_LINECOPY,{"Ctrl+Shift+X"}},
-            {SCI_LINETRANSPOSE,{"Ctrl+T"}},{SCI_CANCEL,{"Esc"}},{SCI_EDITTOGGLEOVERTYPE,{"Insert"}},
-            {SCI_TAB,{"Tab"}},{SCI_BACKTAB,{"Shift+Tab"}},{SCI_NEWLINE,{"Return"}},{SCI_CLEAR,{"Delete"}},
-            {SCI_UNDO,{"Ctrl+Z","Alt+Back"}},{SCI_REDO,{"Ctrl+Y","Ctrl+Shift+Z"}},
-            {SCI_CUT,{"Ctrl+X","Shift+Delete"}},{SCI_COPY,{"Ctrl+C","Ctrl+Insert"}},{SCI_PASTE,{"Ctrl+V","Shift+Insert"}},
-            {SCI_SELECTALL,{"Ctrl+A"}},{SCI_SELECTIONDUPLICATE,{"Ctrl+D"}},
-            {SCI_PARADOWN,{"Ctrl+]"}},{SCI_PARADOWNEXTEND,{"Ctrl+Shift+]"}},
-            {SCI_PARAUP,{"Ctrl+["}},{SCI_PARAUPEXTEND,{"Ctrl+Shift+["}},
-            {SCI_WORDPARTLEFT,{"Ctrl+/"}},{SCI_WORDPARTLEFTEXTEND,{"Ctrl+Shift+/"}},
-            {SCI_WORDPARTRIGHT,{"Ctrl+\\"}},{SCI_WORDPARTRIGHTEXTEND,{"Ctrl+Shift+\\"}},
-            {SCI_HOMEDISPLAY,{"Alt+Home"}},{SCI_LINEENDDISPLAY,{"Alt+End"}}};
-        const auto found = keys.find(message); return found == keys.end() ? std::vector<wxString>{} : found->second;
+        for (const auto &definition : originalEditorShortcuts())
+            if (definition.message == message) return definition.keys;
+        return {};
     }
 
 void MainFrame::PerformImported(const ImportedShortcut &binding) {
@@ -3237,7 +3483,7 @@ void MainFrame::FocusView(int id,EditorViews *views,EditorBridge *view) {
         if (docs_.count(id)) { views->selectView(view); app_.onTabChanged(id); }
         else {
             app_.onTabChanged(0);
-            SetEditorTitle(W(diskDocs_.at(id)->title()+" — NotepadSharp"));
+            SetEditorTitle(W(diskDocs_.at(id)->windowTitle()));
             SetStatusText(diskDocs_.at(id)->statusText());
         }
         RefreshVerticalTabs();
@@ -3471,7 +3717,7 @@ void MainFrame::ActivateSelected() {
         if (tabs_->GetSelection() == wxNOT_FOUND && tabs_->GetPageCount()) tabs_->SetSelection(0);
         if (auto *disk = ActiveDisk()) {
             app_.onTabChanged(0);
-            SetEditorTitle(W(disk->title()+" — NotepadSharp")); SetStatusText(disk->statusText());
+            SetEditorTitle(W(disk->windowTitle())); SetStatusText(disk->statusText());
             if (!disk->busy()) {
                 routingViewFocus_ = true; disk->activatePane(SelectedPage() != disk); routingViewFocus_ = false;
                 disk->activateExternalReload();
@@ -3691,15 +3937,25 @@ void MainFrame::CreateMenus() {
         auto *projects = new wxMenu();
         Add(projects,CmdProjectNew,"新建项目…"); Add(projects,CmdProjectRename,"重命名项目…");
         Add(projects,CmdProjectRemove,"移除项目"); Add(projects,CmdProjectAddFolder,"添加虚拟文件夹…");
-        Add(projects,CmdProjectAddFile,"添加文件…"); Add(projects,CmdProjectRenameNode,"重命名虚拟文件夹…");
-        Add(projects,CmdProjectRemoveNode,"移除节点"); Add(projects,CmdProjectMoveUp,"上移节点"); Add(projects,CmdProjectMoveDown,"下移节点"); projects->AppendSeparator();
-        Add(projects,CmdWorkspaceSave,"保存工作区…"); Add(projects,CmdWorkspaceImport,"导入工作区…");
+        Add(projects,CmdProjectAddFile,"添加文件…"); Add(projects,CmdProjectRenameNode,"重命名项目节点…");
+        Add(projects,CmdProjectAddDirectory,"递归添加目录中的文件…"); Add(projects,CmdProjectModifyFilePath,"修改文件引用路径…");
+        Add(projects,CmdProjectRemoveNode,"移除节点"); Add(projects,CmdProjectMoveUp,"上移"); Add(projects,CmdProjectMoveDown,"下移"); projects->AppendSeparator();
+        Add(projects,CmdWorkspaceNew,"新建工作区"); Add(projects,CmdWorkspaceImport,"打开工作区…");
+        Add(projects,CmdWorkspaceReload,"重新载入工作区"); Add(projects,CmdWorkspaceSave,"保存工作区");
+        Add(projects,CmdWorkspaceSaveAs,"工作区另存为…"); Add(projects,CmdWorkspaceSaveCopy,"保存工作区副本…");
         Add(projects,CmdFindInProject,"搜索项目…"); view->AppendSubMenu(projects,"项目管理");
         view->AppendCheckItem(CmdProjectPanel1,"项目面板 1"); view->AppendCheckItem(CmdProjectPanel2,"项目面板 2");
         view->AppendCheckItem(CmdProjectPanel3,"项目面板 3");
         view->AppendCheckItem(CmdDocumentList,"文档列表");
         view->AppendCheckItem(CmdFunctionList,"函数 / 标题导航");
         view->AppendCheckItem(CmdSidebar,"工作区侧栏");
+        auto *focusPanels = new wxMenu;
+        for (int index = 0;index < 3;++index)
+            Add(focusPanels,static_cast<Command>(CmdFocusProjectPanel1+index),wxString::Format("切换到项目面板 %d",index+1));
+        Add(focusPanels,CmdFocusSidebar,"切换到文件工作区");
+        Add(focusPanels,CmdFocusFunctionList,"切换到函数列表");
+        Add(focusPanels,CmdFocusDocumentList,"切换到文档列表");
+        view->AppendSubMenu(focusPanels,"切换到面板");
         view->AppendCheckItem(CmdDocumentMap,"文档地图");
         view->AppendCheckItem(CmdDualView,"双视图");
         view->AppendCheckItem(CmdDualHorizontal,"上下分割");
@@ -3786,6 +4042,7 @@ void MainFrame::CreateMenus() {
         for (size_t n = 0;n < menuIdentities_.size();++n) {
             if (menuIdentities_[n] == nppMenuIdentity("Window")) windowMenu_ = bar->GetMenu(n);
             if (menuIdentities_[n] == nppMenuIdentity("run")) runMenu_ = bar->GetMenu(n);
+            if (menuIdentities_[n] == nppMenuIdentity("macro")) macroMenu_ = bar->GetMenu(n);
         }
         SetMenuBar(bar);
         recentParent_ = recentMenu_->GetParent();
@@ -3859,6 +4116,7 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
         if (sessionIOBusy_ || tabGroupBusy_) return;
         if(event.GetId()==CmdExit || event.GetId()==wxID_EXIT){Close();return;}
         const int command = event.GetId();
+        const bool sidebarProject = event.GetEventObject() == workspace_;
         if (command >= NppMenuMessageBase && command < NppMenuMessageBase+100) {
             ImportedShortcut binding; binding.message = nppEditorMessage(command-NppMenuMessageBase+42000);
             if (binding.message) PerformImported(binding);
@@ -3924,7 +4182,8 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             command == CmdOpenTerminal || command == CmdOpenPowerShell) {
             app_.onCommand(static_cast<Command>(command)); return;
         }
-        if ((command >= CmdTab1 && command <= CmdPreviousDocumentSwitcher) || command == CmdTabDropdown ||
+        if ((command >= CmdFocusProjectPanel1 && command <= CmdFocusDocumentList) ||
+            (command >= CmdTab1 && command <= CmdPreviousDocumentSwitcher) || command == CmdTabDropdown ||
             (command >= CmdTabMoveFirst && command <= CmdTabMoveLast) ||
             (command >= CmdOriginalWindowTabBase && command < CmdOriginalWindowTabBase+40)) {
             app_.onCommand(static_cast<Command>(command)); return;
@@ -3957,6 +4216,9 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             return;
         }
         if (const auto found = runCommands_.find(command); found != runCommands_.end()) { RunTool(found->second); return; }
+        if (const auto found = macroCommands_.find(command); found != macroCommands_.end()) {
+            const auto name = found->second; app_.runNamedMacro(name); return;
+        }
         if (const auto found = importedCommands_.find(command); found != importedCommands_.end()) { PerformImported(found->second); return; }
         if (const auto found = windowCommands_.find(command); found != windowCommands_.end()) { SelectDocument(found->second); return; }
         if (command == CmdEncodingAll) {
@@ -4000,7 +4262,7 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
         }
         if (auto *disk = ActiveDisk()) {
             if (command == CmdCopyFullPath || command == CmdCopyFileName || command == CmdCopyDirectory) {
-                const auto path = std::filesystem::u8path(disk->path());
+                const auto path = std::filesystem::u8path(disk->path().empty() ? disk->bufferName() : disk->path());
                 const auto text = command == CmdCopyFullPath ? path.u8string() :
                     command == CmdCopyFileName ? path.filename().u8string() : path.parent_path().u8string();
                 if (wxTheClipboard->Open()) { wxTheClipboard->SetData(new wxTextDataObject(W(text))); wxTheClipboard->Close(); }
@@ -4034,8 +4296,10 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             case CmdProjectNew: case CmdProjectRename: case CmdProjectRemove: case CmdProjectAddRoot: case CmdProjectRemoveRoot:
             case CmdProjectPanel1: case CmdProjectPanel2: case CmdProjectPanel3:
             case CmdProjectAddFolder: case CmdProjectAddFile: case CmdProjectRenameNode: case CmdProjectRemoveNode:
+            case CmdProjectAddDirectory: case CmdProjectModifyFilePath:
             case CmdProjectMoveUp: case CmdProjectMoveDown:
             case CmdWorkspaceSave: case CmdWorkspaceImport: case CmdCompareFiles: case CmdCompareFolders: case CmdCompareCurrent:
+            case CmdWorkspaceNew: case CmdWorkspaceReload: case CmdWorkspaceSaveAs: case CmdWorkspaceSaveCopy:
             case CmdHistory: case CmdMarkdownPreview: case CmdExternalTools: case CmdManageExternalTools:
             case CmdFullScreen: case CmdAlwaysOnTop: case CmdCustomLanguages: case CmdScriptPlugins:
             case CmdCharacterPanel: case CmdClipboardHistory: case CmdDistractionFree: case CmdPostIt: case CmdIndentGuides: case CmdWrapSymbols:
@@ -4137,8 +4401,8 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
         }
         case CmdScriptPlugins: { ScriptPluginsDialog dialog(this,app_); dialog.ShowModal(); return; }
         case CmdCompareFolders: {
-            wxDirDialog a(this,"选择左侧目录"); if (a.ShowModal() != wxID_OK) return;
-            wxDirDialog b(this,"选择右侧目录"); if (b.ShowModal() != wxID_OK) return;
+            LanguageWindow<wxDirDialog> a(this,"选择左侧目录"); if (a.ShowModal() != wxID_OK) return;
+            LanguageWindow<wxDirDialog> b(this,"选择右侧目录"); if (b.ShowModal() != wxID_OK) return;
             (new DirectoryComparisonFrame(this,U(a.GetPath()),U(b.GetPath()),app_.settings().resources,
                 app_.canWriteState() ? stateDirectory() : std::string()))->Show(); return;
         }
@@ -4208,7 +4472,7 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             std::string name,directory;
             if (diskDocs_.count(id)) {
                 const auto path = std::filesystem::u8path(diskDocs_.at(id)->path());
-                name = path.filename().u8string(); directory = path.parent_path().u8string();
+                name = diskDocs_.at(id)->bufferName(); directory = path.parent_path().u8string();
             }
             for (const auto &doc : app_.documents()) if (doc.id == id) {
                 name = doc.name; directory = std::filesystem::u8path(doc.path).parent_path().u8string();
@@ -4232,11 +4496,12 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
         case CmdFocusSearchResults:
             ++tabChangeSerial_; ShowResults(true); results_->focusResults(); return;
         case CmdColumnModeTip:
-            wxMessageBox("可以用以下三种方式选择矩形区域：\n\n"
+            alertMessage(nativeMessage(app_.settings(),"ColumnModeTip","列选模式",
+                "可以用以下三种方式选择矩形区域：\n\n"
                 "1. 按住 Alt，用鼠标左键拖动。\n\n"
                 "2. 按住 Alt+Shift，使用方向键。\n\n"
                 "3. 把光标放到矩形起点，点击“编辑 → 开始/结束 按列选取”；"
-                "移动到矩形终点，再执行一次同一命令。","列选模式",wxOK|wxICON_INFORMATION,this);
+                "移动到矩形终点，再执行一次同一命令。"));
             return;
         case CmdImportTheme: {
             wxFileDialog dialog(this,"导入主题",{},"","XML 主题|*.xml;*.nstheme",wxFD_OPEN|wxFD_FILE_MUST_EXIST);
@@ -4266,12 +4531,13 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             NppImportReport report;
             if (!importNppConfiguration(U(dialog.GetPath()),report,error)) { alert(error); return; }
             setStatus(report.preferences ? "原版配置已导入，迁移 "+std::to_string(report.preferences)+" 项偏好。" : "原版配置已导入。");
-            if (!report.omitted.empty()) wxMessageBox(W(report.text()),"配置迁移结果",wxOK|wxICON_INFORMATION,this);
+            if (!report.omitted.empty()) showInterfaceMessage(this,W(report.text()),"配置迁移结果",wxOK|wxICON_INFORMATION);
             return;
         }
         case CmdWorkspace: {
-            wxDirDialog dialog(this,"打开文件夹工作区");
-            if (dialog.ShowModal()==wxID_OK) { workspace_->setFolder(U(dialog.GetPath())); ShowWorkspace(true); ApplyViews(); Layout(); }
+            const auto path = chooseNativeDirectory(this,app_.settings(),dialogAttribute(app_.settings(),
+                "Panels/FolderAsWorkspace/SelectFolderFromBrowserString","name","打开文件夹工作区"));
+            if (!path.empty()) { workspace_->setFolder(path); ShowWorkspace(true); ApplyViews(); Layout(); }
             return;
         }
         case CmdWorkspaceRefresh: workspace_->refreshFolder(); return;
@@ -4280,32 +4546,57 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             ShowProjectPanel(panel,!projectManager_.GetPane(projectPanels_[panel]).IsShown()); return;
         }
         case CmdProjectNew: {
-            const auto name = promptText("新建项目",{});
             auto *panel=ActiveProjectPanel(); std::string error;
-            if (!name.empty()) { const bool ok=panel->model().addProject(name,error); panel->updated(ok,error); if (ok) ShowProjectPanel(activeProjectPanel_); }
+            LanguageWindow<wxTextEntryDialog> dialog(this,W(dialogAttribute(app_.settings(),
+                "Panels/ProjectManager/NewProjectName","name","项目名称")),W(panel->commandLabel(command,"新建项目")));
+            dialog.SetLayoutDirection(GetLayoutDirection());
+            const auto name = dialog.ShowModal() == wxID_OK ? U(dialog.GetValue()) : std::string{};
+            if (!name.empty()) {
+                if (sidebarProject) { if (workspace_->addProject(name)) ShowWorkspace(true); }
+                else { const bool ok=panel->model().addProject(name,error); panel->updated(ok,error); if (ok) ShowProjectPanel(activeProjectPanel_); }
+            }
             return;
         }
         case CmdProjectRename: {
-            const auto project = ChooseProject(); if (project == SIZE_MAX) return;
+            const auto project = sidebarProject ? ChooseWorkspaceProject() : ChooseProject(); if (project == SIZE_MAX) return;
             auto *panel=ActiveProjectPanel(); std::string error;
-            const auto name = promptText("重命名项目",panel->workspace().projects()[project].name);
-            if (!name.empty()) { const auto ok=panel->model().renameProject(project,name,error); panel->updated(ok,error); }
+            const auto &model = sidebarProject ? workspace_->workspace() : panel->workspace();
+            const auto name = promptText(panel->commandLabel(command,"重命名项目"),model.projects()[project].name);
+            if (!name.empty()) {
+                if (sidebarProject) workspace_->renameProject(project,name);
+                else { const auto ok=panel->model().renameProject(project,name,error); panel->updated(ok,error); }
+            }
             return;
         }
         case CmdProjectRemove: {
-            const auto project = ChooseProject();
-            if (project != SIZE_MAX) { auto *panel=ActiveProjectPanel(); panel->updated(panel->model().removeProject(project)); }
+            const auto project = sidebarProject ? ChooseWorkspaceProject() : ChooseProject();
+            if (project != SIZE_MAX && ConfirmProjectRemoval(project,SIZE_MAX,sidebarProject ? &workspace_->workspace() : nullptr)) {
+                if (sidebarProject) workspace_->removeProject(project);
+                else { auto *panel=ActiveProjectPanel(); panel->updated(panel->model().removeProject(project)); }
+            }
             return;
         }
-        case CmdProjectAddFolder: case CmdProjectAddFile: {
+        case CmdProjectAddFolder: case CmdProjectAddFile: case CmdProjectAddDirectory: {
             const auto project=ChooseProject(); if (project==SIZE_MAX) return;
             auto *panel=ActiveProjectPanel(); std::string error;
             const auto parent=panel->selectedProject()==project ? panel->selectedFolder() : SIZE_MAX;
             if (event.GetId()==CmdProjectAddFolder) {
-                const auto name=promptText("添加虚拟文件夹",{});
+                LanguageWindow<wxTextEntryDialog> dialog(this,W(dialogAttribute(app_.settings(),
+                    "Panels/ProjectManager/NewFolderName","name","文件夹名称")),
+                    W(panel->commandLabel(command,"添加虚拟文件夹")));
+                dialog.SetLayoutDirection(GetLayoutDirection());
+                const auto name = dialog.ShowModal() == wxID_OK ? U(dialog.GetValue()) : std::string{};
                 if (!name.empty()) { const auto ok=panel->model().addFolder(project,parent,name,error); panel->updated(ok,error); }
+            } else if (command == CmdProjectAddDirectory) {
+                const auto directory = chooseNativeDirectory(this,app_.settings(),
+                    panel->commandLabel(command,"递归添加目录中的文件"));
+                if (!directory.empty()) {
+                    const auto ok=panel->model().addDirectory(project,parent,directory,error); panel->updated(ok,error);
+                }
             } else {
-                wxFileDialog dialog(this,"添加项目文件",{},{},"所有文件|*",wxFD_OPEN|wxFD_FILE_MUST_EXIST|wxFD_MULTIPLE);
+                LanguageWindow<wxFileDialog> dialog(this,W(panel->commandLabel(command,"添加项目文件")),
+                    {},{},"所有文件|*",wxFD_OPEN|wxFD_FILE_MUST_EXIST|wxFD_MULTIPLE);
+                dialog.SetLayoutDirection(GetLayoutDirection());
                 if (dialog.ShowModal()==wxID_OK) {
                     wxArrayString paths; dialog.GetPaths(paths);
                     for (const auto &path:paths) if (!panel->model().addFile(project,parent,U(path),error)) break;
@@ -4314,26 +4605,41 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             }
             return;
         }
-        case CmdProjectRenameNode: case CmdProjectRemoveNode: case CmdProjectMoveUp: case CmdProjectMoveDown: {
+        case CmdProjectRenameNode: case CmdProjectModifyFilePath: case CmdProjectRemoveNode: case CmdProjectMoveUp: case CmdProjectMoveDown: {
             auto *panel=ActiveProjectPanel(); const auto p=panel->selectedProject(),n=panel->selectedNode();
-            if (p>=panel->workspace().projects().size() || n==SIZE_MAX) { setStatus("请先选择项目树中的节点。"); return; }
+            const bool move=command==CmdProjectMoveUp || command==CmdProjectMoveDown;
+            if (p>=panel->workspace().projects().size() || (!move && n==SIZE_MAX)) { setStatus("请先选择项目树中的节点。"); return; }
+            if (move) {
+                const int direction=command==CmdProjectMoveUp ? -1 : 1;
+                const auto selected=n==SIZE_MAX ? SIZE_MAX : panel->workspace().siblingNode(p,n,direction);
+                const auto recreated=panel->recreatedByMove(p,n,direction);
+                const bool ok=n==SIZE_MAX ? panel->model().moveProject(p,direction) : panel->model().moveNode(p,n,direction);
+                panel->updated(ok,{},n==SIZE_MAX && ok ? (direction < 0 ? p-1 : p+1) : p,selected,recreated);
+                return;
+            }
             std::string error; bool ok=false;
-            if (event.GetId()==CmdProjectRenameNode) {
-                const auto name=promptText("重命名虚拟文件夹",panel->workspace().projects()[p].nodes[n].name);
+            if (command == CmdProjectRenameNode || command == CmdProjectModifyFilePath) {
+                const auto &node = panel->workspace().projects()[p].nodes[n];
+                if (command == CmdProjectModifyFilePath && node.path.empty()) { setStatus("请先选择项目文件。"); return; }
+                const auto name=promptText(panel->commandLabel(command,command == CmdProjectModifyFilePath ?
+                    "修改文件引用路径" : "重命名节点"),command == CmdProjectModifyFilePath ? node.path : node.name);
                 if (name.empty()) return;
-                ok=panel->model().renameNode(p,n,name,error);
-            } else if (event.GetId()==CmdProjectRemoveNode) ok=panel->model().removeNode(p,n);
-            else ok=panel->model().moveNode(p,n,event.GetId()==CmdProjectMoveUp ? -1 : 1);
+                ok=command == CmdProjectModifyFilePath ? panel->model().setFilePath(p,n,name,error) :
+                    panel->model().renameNode(p,n,name,error);
+            } else if (event.GetId()==CmdProjectRemoveNode) {
+                if (!ConfirmProjectRemoval(p,n)) return;
+                ok=panel->model().removeNode(p,n);
+            }
             panel->updated(ok,error); return;
         }
         case CmdProjectAddRoot: {
-            const auto project = ChooseProject(); if (project == SIZE_MAX) return;
-            wxDirDialog dialog(this,"添加项目目录");
-            if (dialog.ShowModal() == wxID_OK) workspace_->addRoot(project,U(dialog.GetPath()));
+            const auto project = ChooseWorkspaceProject(); if (project == SIZE_MAX) return;
+            const auto directory = chooseNativeDirectory(this,app_.settings(),"添加项目目录");
+            if (!directory.empty()) workspace_->addRoot(project,directory);
             return;
         }
         case CmdProjectRemoveRoot: {
-            const auto project = ChooseProject(); if (project == SIZE_MAX) return;
+            const auto project = ChooseWorkspaceProject(); if (project == SIZE_MAX) return;
             auto root = workspace_->selectedRoot();
             if (root >= workspace_->workspace().projects()[project].roots.size()) {
                 const auto &roots = workspace_->workspace().projects()[project].roots;
@@ -4342,26 +4648,57 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             }
             workspace_->removeRoot(project,root); return;
         }
+        case CmdWorkspaceNew:
+            if (ApproveProjectWorkspaceReplacement(true)) ActiveProjectPanel()->newWorkspace();
+            return;
+        case CmdWorkspaceReload: {
+            auto *panel = ActiveProjectPanel();
+            if (panel->dirty() && showNativeMessage(this,nativeMessage(app_.settings(),"ProjectPanelReloadDirty",
+                "重新载入工作区","重新载入将丢弃当前工作区的全部修改，是否继续？"),
+                wxYES_NO|wxICON_QUESTION) != wxID_YES) return;
+            std::error_code ec;
+            if (panel->source().empty() || !std::filesystem::exists(std::filesystem::u8path(panel->source()),ec)) {
+                showNativeMessage(this,nativeMessage(app_.settings(),"ProjectPanelReloadError",
+                    "重新载入工作区","找不到要重新载入的工作区文件。"));
+            } else if (panel->loadWorkspace(panel->source())) PersistProjectPanel(activeProjectPanel_);
+            else showNativeMessage(this,nativeMessage(app_.settings(),"ProjectPanelOpenFailed",
+                "打开工作区","工作区无法打开，请检查文件格式；详细原因见状态栏。"));
+            return;
+        }
+        case CmdWorkspaceSaveAs: case CmdWorkspaceSaveCopy:
+            SaveProjectWorkspace(true,command == CmdWorkspaceSaveCopy); return;
         case CmdWorkspaceSave: {
+            if (!sidebarProject) { SaveProjectWorkspace(); return; }
             auto *panel=ActiveProjectPanel();
             const auto extension = app_.settings().workspaceExtension;
-            const auto result = FileDialog({"保存项目工作区",{}, "workspace"+workflowExtension(extension,".xml"),
+            const auto result = FileDialog({panel->commandLabel(command,"保存项目工作区"),{}, "workspace"+workflowExtension(extension,".xml"),
                 workflowFilter("项目工作区",extension,".xml"),true});
             if (result.accepted && !result.paths.empty()) {
-                if (panel->saveWorkspace(workflowSavePath(result.paths.front(),extension,".xml"))) PersistProjectPanel(activeProjectPanel_);
+                const auto path = workflowSavePath(result.paths.front(),extension,".xml");
+                std::string error;
+                if (!workspace_->workspace().save(path,error)) alert(error);
             }
             return;
         }
         case CmdWorkspaceImport: {
-            const auto result = FileDialog({"导入工作区",{}, {},
+            if (!sidebarProject && !ApproveProjectWorkspaceReplacement(false)) return;
+            const auto result = FileDialog({ActiveProjectPanel()->commandLabel(command,"导入工作区"),{}, {},
                 workflowFilter("项目工作区",app_.settings().workspaceExtension,".xml")+"|NotepadSharp 工作区|*.nsw"});
-            if (result.accepted && !result.paths.empty() && ActiveProjectPanel()->loadWorkspace(result.paths.front())) {
-                PersistProjectPanel(activeProjectPanel_); ShowProjectPanel(activeProjectPanel_);
+            if (result.accepted && !result.paths.empty()) {
+                if (sidebarProject) { if (workspace_->loadWorkspace(result.paths.front())) ShowWorkspace(true); }
+                else {
+                    if (ActiveProjectPanel()->loadWorkspace(result.paths.front())) {
+                        PersistProjectPanel(activeProjectPanel_); ShowProjectPanel(activeProjectPanel_);
+                    } else showNativeMessage(this,nativeMessage(app_.settings(),"ProjectPanelOpenFailed",
+                        "打开工作区","工作区无法打开，请检查文件格式；详细原因见状态栏。"));
+                }
             }
             return;
         }
         case CmdFindInProject:
-            search_->ShowFolder(app_.searchRequest(),false,true,ActiveProjectPanel()->selectedProject(),activeProjectPanel_); return;
+            if (sidebarProject) search_->ShowFolder(app_.searchRequest(),false,false,SIZE_MAX,SIZE_MAX,workspace_->selectedDirectory());
+            else search_->ShowFolder(app_.searchRequest(),false,true,ActiveProjectPanel()->selectedProject(),activeProjectPanel_);
+            return;
         case CmdDocumentList: ToggleUtilityPane(workspace_->documentPanel()); return;
         case CmdFunctionList: ToggleUtilityPane(workspace_->functionPanel()); navigationDirty_ = true; return;
         case CmdSidebar: ShowWorkspace(!projectManager_.GetPane(workspace_).IsShown()); return;
@@ -4577,5 +4914,15 @@ FindRequest MainFrame::promptFind(const FindRequest &seed,bool replaceMode) {
     const auto settings = app_.settings();
     return promptFindRequest(this,seed,replaceMode,&settings);
 }
+
+bool MainFrame::selectionProgress(uint64_t units,bool finished) {
+        if (finished) { selectionProgress_.reset(); selectionStarted_ = {}; return true; }
+        const auto now = std::chrono::steady_clock::now();
+        if (selectionStarted_ == std::chrono::steady_clock::time_point{}) selectionStarted_ = now;
+        if (now-selectionStarted_ < std::chrono::milliseconds(150)) return true;
+        if (!selectionProgress_) selectionProgress_ = std::make_unique<wxProgressDialog>(
+            "分隔符选择","正在查找分隔符，可取消…",100,this,wxPD_CAN_ABORT|wxPD_APP_MODAL|wxPD_ELAPSED_TIME);
+        return selectionProgress_->Pulse(wxString::Format("已检查约 %llu 个字符",static_cast<unsigned long long>(units)));
+    }
 
 } // namespace notepadsharp::wxui

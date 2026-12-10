@@ -211,4 +211,27 @@ inline void runDiskStorageTests(const fs::path &root) {
     require(!doc->save(renamed.u8string(),progress,error) && readFile(renamed) == "new owner\n",
         "deleted source recovery refuses to overwrite a newly created file");
     doc->discard();
+    {
+        const auto recoveryCache = root/"many-recovery-cache";
+        std::vector<std::string> expected;
+        for (int index = 0;index < 70;++index) {
+            const auto path = root/("many-recovery-"+std::to_string(index)+".txt");
+            write(path,"source");
+            auto document = DiskDocument::open(path.u8string(),recoveryCache.u8string(),progress,error);
+            require(document && document->replace(0,6,"draft-"+std::to_string(index),error),
+                "create independent real unsaved recovery record");
+            expected.push_back(document->manifest());
+        }
+        auto available = DiskDocument::recoveryFiles(recoveryCache.u8string());
+        std::sort(expected.begin(),expected.end()); std::sort(available.begin(),available.end());
+        require(available == expected,"recovery discovery exposes every unsaved document beyond the former 64-file truncation");
+        for (const auto &manifest : available) {
+            auto document = DiskDocument::recover(manifest,error);
+            require(document && document->modified() && all(*document).find("draft-") == 0,
+                "every enumerated recovery remains usable and owns its exact unsaved contents");
+            document->discard();
+        }
+        require(DiskDocument::recoveryFiles(recoveryCache.u8string()).empty(),
+            "explicitly discarded recovery records leave no stale discovery entries");
+    }
 }

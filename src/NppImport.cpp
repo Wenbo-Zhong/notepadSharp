@@ -8,6 +8,7 @@
 #include "TextEncoding.h"
 #include "TabColours.h"
 #include "Toolbar.h"
+#include "DocumentNames.h"
 #include "pugixml.hpp"
 #include <charconv>
 #include <filesystem>
@@ -15,6 +16,7 @@
 #include <set>
 #include <algorithm>
 #include <sstream>
+#include <tuple>
 
 namespace {
 template<class T> bool number(pugi::xml_node node,const char *name,T &v,int64_t fallback = 0) {
@@ -296,18 +298,25 @@ bool readNppConfiguration(const std::string &path,EditorSettings &settings,std::
     }
     if (root.child("InternalCommands") || root.child("ScintillaKeys") || root.child("Macros") || root.child("UserDefinedCommands")) {
         found = true; candidate.importedShortcuts.clear();
-        std::set<std::pair<int,unsigned>> targets;
+        std::set<std::tuple<int,unsigned,int>> targets;
         for (const char *group : {"InternalCommands","ScintillaKeys"}) {
             for (auto n : root.child(group).children()) {
-                ImportedShortcut binding; int64_t id = -1,menu = 0;
+                ImportedShortcut binding; int64_t id = -1,menu = 0,nth = 0;
                 const bool scint = std::string(group) == "ScintillaKeys";
                 if (std::string(n.name()) != (scint ? "ScintKey" : "Shortcut") ||
                     !number(n,scint ? "ScintID" : "id",id,-1) ||
-                    (scint && (!number(n,"menuCmdID",menu,-1) || menu < 0))) {
+                    (scint && (!number(n,"menuCmdID",menu,-1) || menu < 0)) ||
+                    (!scint && !number(n,"nth",nth,0))) {
                     error = "原版快捷键参数无效。"; return false;
                 }
                 binding.command = nppCommandId(scint ? menu : id);
                 binding.message = scint && !binding.command ? static_cast<unsigned>(id) : nppEditorMessage(id);
+                if (!scint && binding.command) {
+                    binding.nth = nth == 1 ? 1 : 0;
+                    if (binding.nth == 1 && id != 42001 && id != 42002 && id != 42005) {
+                        error = "原版命令没有第二条快捷键："+std::to_string(id); return false;
+                    }
+                }
                 if (scint && menu) {
                     static const std::map<int64_t,unsigned> redirects = {
                         {42007,SCI_SELECTALL},{42006,SCI_CLEAR},{42003,SCI_UNDO},{42004,SCI_REDO},
@@ -319,7 +328,7 @@ bool readNppConfiguration(const std::string &path,EditorSettings &settings,std::
                 }
                 if ((!binding.command && (!binding.message || !validImportedShortcutMessage(binding.message))) ||
                     (scint && (id < 0 || id > UINT_MAX)) || !key(n,binding.keys) ||
-                    !targets.emplace(binding.command,binding.message).second) {
+                    !targets.emplace(binding.command,binding.message,binding.nth).second) {
                     error = "原版快捷键包含无效或不支持的命令："+std::to_string(id); return false;
                 }
                 for (auto next : n.children()) {
@@ -327,7 +336,8 @@ bool readNppConfiguration(const std::string &path,EditorSettings &settings,std::
                         error = "原版快捷键附加绑定无效。"; return false;
                     }
                 }
-                if (binding.command) candidate.shortcuts[binding.command] = binding.keys.empty() ? "" : binding.keys[0];
+                if (binding.command && binding.nth != 1)
+                    candidate.shortcuts[binding.command] = binding.keys.empty() ? "" : binding.keys[0];
                 candidate.importedShortcuts.push_back(std::move(binding));
             }
         }
@@ -575,7 +585,10 @@ bool serializeNppContextMenu(const EditorSettings &settings,const ToolSettings &
             } else {
                 int original = 0;
                 if (entry.command || entry.message) {
+                    if (entry.command >= CmdOriginalWindowTabBase && entry.command <= CmdOriginalWindowTabLast)
+                        original = 11020+entry.command-CmdOriginalWindowTabBase;
                     for (const auto &candidate : nppMenuLayout) {
+                        if (original) break;
                         if (candidate.originalCommand <= 0) continue;
                         if ((entry.command && nppCommandId(candidate.originalCommand) == entry.command) ||
                             (entry.message && nppEditorMessage(candidate.originalCommand) == entry.message)) {
@@ -637,7 +650,7 @@ bool readNppSession(const std::string &path,std::vector<NppSessionFile> &files,
         error = "原版会话视图无效。"; return false;
     }
     const auto directory = std::filesystem::absolute(std::filesystem::u8path(path)).parent_path();
-    std::vector<NppSessionFile> result; std::map<std::string,size_t> paths;
+    std::vector<NppSessionFile> result; std::map<std::u32string,size_t> paths;
     uint64_t used = 0;
     for (int pane = 0;pane < 2;++pane) {
         const auto view = session.child(pane ? "subView" : "mainView"); int64_t selected = 0;
@@ -648,11 +661,24 @@ bool readNppSession(const std::string &path,std::vector<NppSessionFile> &files,
             if (std::string(file.name()) != "File" || !file.attribute("filename") ||
                 !number(file,"encoding",encoding,-1) || !number(file,"tabColourId",colour,-1) ||
                 colour < -1 || colour > 4 || !flag(file,"userReadOnly",item.readOnly) ||
-                !flag(file,"tabPinned",item.pinned)) { error = "原版会话文件属性无效。"; return false; }
-            item.path = relocatedPath(file.attribute("filename").value(),directory);
+                !flag(file,"tabPinned",item.pinned) || !flag(file,"untitleTabRenamed",item.tabRenamed)) {
+                error = "原版会话文件属性无效。"; return false;
+            }
+            item.originalFilename = file.attribute("filename").value();
+            item.path = relocatedPath(item.originalFilename,directory);
             item.backup = relocatedPath(file.attribute("backupFilePath").value(),directory);
             item.language = file.attribute("lang").value();
             if (item.path.empty()) { error = "原版会话文件名为空。"; return false; }
+            std::error_code sourceError,backupError;
+            // Original backup recovery guesses an unnamed buffer when the source
+            // no longer exists. Preserve complete source paths, including missing
+            // saved files; a bare original name is a temporary buffer identity.
+            if (item.originalFilename.find_first_of("/\\:") == std::string::npos &&
+                !std::filesystem::is_regular_file(std::filesystem::u8path(item.path),sourceError) &&
+                !item.backup.empty() && std::filesystem::is_regular_file(std::filesystem::u8path(item.backup),backupError)) {
+                item.bufferName = item.originalFilename; item.path.clear();
+                if (!validDocumentName(item.bufferName,32768)) { error = "原版未保存标签名称无效。"; return false; }
+            } else item.tabRenamed = false;
             if (encoding != -1) {
                 item.encoding = encoding == 65001 ? "UTF-8" : "CP"+std::to_string(encoding);
                 if (encoding < 0 || !TextEncoding::supported(item.encoding)) { error = "不支持会话编码："+std::to_string(encoding); return false; }
@@ -682,14 +708,17 @@ bool readNppSession(const std::string &path,std::vector<NppSessionFile> &files,
             item.selected = active == pane && static_cast<size_t>(selected) == index;
             ++index;
             used += sizeof(item)+item.path.size()+item.backup.size()+item.language.size()+
+                item.bufferName.size()+item.originalFilename.size()+
                 (marks.size()+folds.size())*sizeof(intptr_t)*2;
-            if (used > ResourceLimits::mib(limits.sessionMetadataMiB) || marks.size() > size_t(limits.syntaxFolds) ||
+            if (used > ResourceLimits::mib(limits.sessionMetadataMiB) ||
                 folds.size() > size_t(limits.syntaxFolds)) { error = "原版会话超过资源预算。"; return false; }
-            auto found = paths.find(item.path);
-            if (found == paths.end()) { paths[item.path] = result.size(); result.push_back(std::move(item)); }
+            const auto key = documentNameKey(item.path.empty() ? item.bufferName : item.path);
+            auto found = paths.find(key);
+            if (found == paths.end()) { paths[key] = result.size(); result.push_back(std::move(item)); }
             else {
                 auto &previous = result[found->second];
-                if (previous.backup != item.backup || previous.encoding != item.encoding || previous.language != item.language) {
+                if (previous.backup != item.backup || previous.encoding != item.encoding ||
+                    previous.language != item.language || previous.tabRenamed != item.tabRenamed) {
                     error = "同一文件的主副视图内容配置冲突。"; return false;
                 }
                 previous.views.views[pane] = s;

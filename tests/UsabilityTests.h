@@ -1,4 +1,5 @@
 #pragma once
+#include "WorkspaceFileTests.h"
 #include "PathCompletion.h"
 #include "StartupOptions.h"
 #include "SearchHistory.h"
@@ -8,6 +9,7 @@
 inline void runUsabilityTests(const std::filesystem::path &temp) {
     namespace fs = std::filesystem;
     const auto root = fs::weakly_canonical(temp)/"usability"; fs::create_directories(root);
+    runWorkspaceFileTests(root);
     auto write = [](const fs::path &path,const std::string &bytes) { std::ofstream out(path,std::ios::binary); out.write(bytes.data(),bytes.size()); };
     {
         TestHost h; App a(h); h.observer = &a; a.start();

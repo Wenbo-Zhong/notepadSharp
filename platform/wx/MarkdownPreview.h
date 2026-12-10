@@ -2,6 +2,7 @@
 #include "DocumentTools.h"
 #include "AtomicFile.h"
 #include "MarkdownImages.h"
+#include "LanguageWindow.h"
 #include <wx/wx.h>
 #include <wx/html/htmlwin.h>
 #include <wx/filedlg.h>
@@ -23,7 +24,7 @@ public:
             wxLaunchDefaultBrowser(url);
     }
 };
-class MarkdownPreview final : public wxFrame {
+class MarkdownPreview final : public LanguageFrame {
     OfflineHtmlWindow *html_ = nullptr;
     wxStaticText *status_ = nullptr;
     std::function<bool(std::string &,std::string &)> snapshot_;
@@ -36,7 +37,7 @@ class MarkdownPreview final : public wxFrame {
 public:
     MarkdownPreview(wxWindow *parent,const wxString &name,std::function<bool(std::string &,std::string &)> snapshot,
                     std::string directory = {},std::function<ResourceLimits()> limits = {})
-        : wxFrame(parent,wxID_ANY,"Markdown 预览 — "+name,wxDefaultPosition,wxSize(800,650)),
+        : LanguageFrame(parent,wxID_ANY,"Markdown 预览 — "+name,wxDefaultPosition,wxSize(800,650)),
           snapshot_(std::move(snapshot)),directory_(std::move(directory)),timer_(this),limitsProvider_(std::move(limits)) {
         auto *root = new wxBoxSizer(wxVERTICAL), *buttons = new wxBoxSizer(wxHORIZONTAL);
         auto *refresh = new wxButton(this,wxID_ANY,"刷新"), *save = new wxButton(this,wxID_ANY,"导出 HTML");

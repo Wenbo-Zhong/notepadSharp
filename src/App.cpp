@@ -17,6 +17,10 @@
 #include "SearchPreferences.h"
 #include "LineEnding.h"
 #include "ConfigurationPublication.h"
+#include "DocumentTitle.h"
+#include "DelimiterSelection.h"
+#include "EditorTextCursor.h"
+#include "DocumentNames.h"
 
 #include "ILexer.h"
 #include "Lexilla.h"
@@ -41,9 +45,6 @@ namespace {
 extern "C" Scintilla::ILexer5 *LEXILLA_CALL CreateLexer(const char *name);
 
 std::string fileNameOf(const std::string &path) {
-    if (path.empty()) {
-        return "未命名";
-    }
     return std::filesystem::u8path(path).filename().u8string();
 }
 
@@ -71,6 +72,13 @@ struct Lang {
 
 Lang languageFor(const std::string &path) {
     std::string ext = std::filesystem::u8path(path).extension().u8string();
+    auto name = fileNameOf(path);
+    for (char &ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a'-'A';
+    const std::pair<const char *,const char *> namedLanguages[] = {
+        {"makefile","makefile"},{"gnumakefile","makefile"},{"cmakelists.txt","cmake"},
+        {"sconstruct","python"},{"sconscript","python"},{"wscript","python"},
+        {"rakefile","ruby"},{"vagrantfile","ruby"},{"crontab","bash"},{"pkgbuild","bash"},{"apkbuild","bash"}};
+    for (const auto &[file,lexer] : namedLanguages) if (name == file) return {lexer};
     for (char &ch : ext) {
         if (ch >= 'A' && ch <= 'Z') {
             ch = static_cast<char>(ch - 'A' + 'a');
@@ -100,8 +108,8 @@ Lang languageFor(const std::string &path) {
     if (ext == ".lua") return {"lua"};
     if (ext == ".sql") return {"sql"};
     if (ext == ".yml" || ext == ".yaml") return {"yaml"};
-    if (ext == ".cmake" || fileNameOf(path) == "CMakeLists.txt") return {"cmake"};
-    if (ext == ".mak" || fileNameOf(path) == "Makefile" || fileNameOf(path) == "makefile") return {"makefile"};
+    if (ext == ".cmake") return {"cmake"};
+    if (ext == ".mak") return {"makefile"};
     if (ext == ".rb") return {"ruby"};
     if (ext == ".pl" || ext == ".pm") return {"perl"};
     if (ext == ".php") return {"hypertext"};
@@ -189,11 +197,11 @@ std::vector<DocumentInfo> App::documents() const {
         std::string custom;
         if (doc.lexer == "notepadsharp_custom") {
             if (doc.customLanguage == customLanguageTemplateKey) custom = customLanguageTemplate_.name;
-            else if (const auto *value = customLanguageFor(customLanguages_,doc.path,doc.customLanguage,settings_.theme == "Dark"))
+            else if (const auto *value = customLanguageFor(customLanguages_,documentIdentity(doc),doc.customLanguage,settings_.theme == "Dark"))
                 custom = value->name;
         }
         const auto language = doc.navigationLanguage.empty() ?
-            navigationLanguage(doc.language >= 0 ? languageChoices[doc.language].example : doc.path,doc.lexer,custom) : doc.navigationLanguage;
+            navigationLanguage(doc.language >= 0 ? languageChoices[doc.language].example : documentIdentity(doc),doc.lexer,custom) : doc.navigationLanguage;
         result.push_back({doc.id, displayName(doc), doc.path, language, doc.modified,doc.pinned,doc.tabColor});
     }
     return result;
@@ -217,6 +225,7 @@ ToolContext App::toolContext(const std::string &workspace) {
     ToolContext context;
     if (auto *doc = active()) {
         context.file = doc->path;
+        context.bufferName = bufferName(*doc);
         context.selectionTooLarge = send(SCI_GETSELECTIONEND)-send(SCI_GETSELECTIONSTART) >
             static_cast<int64_t>(ResourceLimits::mib(settings_.resources.toolInputMiB));
         context.selectionUnsupported = send(SCI_GETSELECTIONS) != 1 || send(SCI_SELECTIONISRECTANGLE);
@@ -329,6 +338,39 @@ bool App::setTabColor(int color) {
     if (!doc || !TabColours::valid(color)) return false;
     doc->tabColor = color; touchTitles(); checkpoint(); return true;
 }
+bool App::renameActiveTab(const std::string &name) {
+    auto *doc = active();
+    if (!doc || !doc->path.empty() || doc->transient) return false;
+    if (name == doc->bufferName) return true;
+    std::string trimmed;
+    if (!validateTabName(name,trimmed)) return false;
+    doc->bufferName = trimmed; doc->tabRenamed = true;
+    if (!doc->languageFromMenu) { doc->language = -1; doc->customLanguage.clear(); }
+    doc->navigationLanguage.clear();
+    applyLexer(*doc); applyView(doc->id); touchTitles(); checkpoint(); return true;
+}
+bool App::validateTabName(const std::string &name,std::string &trimmed) {
+    trimmed = trimDocumentName(name);
+    if (trimmed.empty()) {
+        host_.alertMessage(nativeMessage(settings_,"RenameTabTemporaryNameIsEmpty","重命名失败",
+            "指定的名称不能为空，也不能只包含空格或制表符。")); return false;
+    }
+    if (!validDocumentName(trimmed)) {
+        host_.alert("标签名称最多 63 个字符，不能含文件名保留字符。"); return false;
+    }
+    const auto key = documentNameKey(trimmed);
+    for (const auto &other : docs_) if (documentNameKey(documentIdentity(other)) == key) {
+        host_.alertMessage(nativeMessage(settings_,"RenameTabTemporaryNameAlreadyInUse","重命名失败",
+            "此名称已在其他标签页使用。")); return false;
+    }
+    for (const auto &other : host_.specialDocuments())
+        if (documentNameKey(other.path.empty() ? other.name : other.path) == key) {
+            host_.alertMessage(nativeMessage(settings_,"RenameTabTemporaryNameAlreadyInUse","重命名失败",
+                "此名称已在其他标签页使用。")); return false;
+        }
+    return true;
+}
+
 bool App::renameActiveFile(const std::string &path) {
     auto *doc = active();
     if (!doc || doc->path.empty() || doc->transient || doc->monitoring || path.empty()) return false;
@@ -347,6 +389,7 @@ bool App::renameActiveFile(const std::string &path) {
     recentFiles_.erase(std::remove(recentFiles_.begin(),recentFiles_.end(),oldKey),recentFiles_.end());
     closedFiles_.erase(std::remove(closedFiles_.begin(),closedFiles_.end(),old),closedFiles_.end());
     doc->path = target; doc->recoveryKey.clear(); observeDisk(*doc); rememberFile(target);
+    if (!doc->languageFromMenu) { doc->language = -1; doc->customLanguage.clear(); }
     applyLexer(*doc); applyView(doc->id); touchTitles(); checkpoint(); return true;
 }
 bool App::deleteActiveFile() {
@@ -398,7 +441,7 @@ bool App::setSettings(const EditorSettings &s) {
         const auto path = (std::filesystem::u8path(host_.stateDirectory()) / "settings.nsp").u8string();
         if (!saveSettings(path, settings())) host_.alert("设置写入失败。");
     }
-    updateStatus();
+    touchTitles();
     return true;
 }
 bool App::saveSettingsChecked(const EditorSettings &candidate,std::string &error) {
@@ -490,7 +533,10 @@ App::Doc *App::active() {
 }
 
 App::Doc *App::findDoc(int id) {
-    for (Doc &doc : docs_) {
+    return const_cast<Doc *>(static_cast<const App &>(*this).findDoc(id));
+}
+const App::Doc *App::findDoc(int id) const {
+    for (const Doc &doc : docs_) {
         if (doc.id == id) {
             return &doc;
         }
@@ -510,8 +556,25 @@ intptr_t App::send(unsigned msg, uintptr_t w, intptr_t l) {
     return sendTo(doc->id, msg, w, l);
 }
 
+std::string App::bufferName(const Doc &doc) const {
+    return doc.transient ? "搜索结果" : doc.path.empty() ? doc.bufferName : fileNameOf(doc.path);
+}
+std::string App::documentIdentity(const Doc &doc) const {
+    return doc.path.empty() ? doc.bufferName : doc.path;
+}
+std::string App::nextUntitledName() const {
+    const auto prefix = nativeMiscString(settings_,"tab-untitled-string","new ");
+    std::set<size_t> used;
+    for (const auto &doc : docs_) if (doc.path.empty() && !doc.transient)
+        used.insert(untitledDocumentNumber(doc.bufferName,prefix));
+    for (const auto &doc : host_.specialDocuments()) if (doc.path.empty())
+        used.insert(untitledDocumentNumber(doc.name,prefix));
+    size_t number = 1;
+    while (used.count(number)) ++number;
+    return prefix+std::to_string(number);
+}
 std::string App::displayName(const Doc &doc) const {
-    std::string name = doc.transient ? "搜索结果" : fileNameOf(doc.path);
+    std::string name = bufferName(doc);
     if (doc.pinned) name = "[固定] "+name;
     if (doc.modified) {
         name += "*";
@@ -521,7 +584,7 @@ std::string App::displayName(const Doc &doc) const {
 
 void App::applyTheme(int doc) {
     const auto *document = findDoc(doc);
-    const auto configuration = syntaxForPath(document ? document->path : "",
+    const auto configuration = syntaxForPath(document ? documentIdentity(*document) : "",
         document ? document->language : -1,document ? document->customLanguage : "");
     themeSyntaxEditor([&](unsigned msg,uintptr_t w,intptr_t l) { return sendTo(doc,msg,w,l); },configuration);
 }
@@ -680,9 +743,10 @@ void App::applyView(int doc) {
 }
 
 void App::applyLexer(Doc &doc) {
-    const auto configuration = syntaxForPath(doc.path,doc.language,doc.customLanguage);
+    const auto configuration = syntaxForPath(documentIdentity(doc),doc.language,doc.customLanguage);
     doc.lexer = configuration.lexer;
     doc.syntaxLanguage = syntaxThemeLanguage(configuration.properties,configuration.lexer);
+    doc.navigationLanguage.clear();
     for (const auto &p : configuration.properties)
         if (p.first == "notepadsharp.navigation.language") doc.navigationLanguage = p.second;
     doc.keywords = configuration.keywords[0];
@@ -691,7 +755,7 @@ void App::applyLexer(Doc &doc) {
 
 SyntaxConfiguration App::syntaxForDocument(int id) {
     const auto *doc = findDoc(id);
-    return doc ? syntaxForPath(doc->path,doc->language,doc->customLanguage) : SyntaxConfiguration{};
+    return doc ? syntaxForPath(documentIdentity(*doc),doc->language,doc->customLanguage) : SyntaxConfiguration{};
 }
 SyntaxConfiguration App::syntaxForPath(const std::string &path,int language,const std::string &manual) const {
     const bool automatic = language < 0 || language == 0;
@@ -849,7 +913,8 @@ void App::touchTitles() {
         host_.setTabDecoration(doc.id,doc.pinned,doc.tabColor);
     }
     if (const Doc *doc = active()) {
-        host_.setWindowTitle(displayName(*doc) + " - NotepadSharp");
+        host_.setWindowTitle(documentWindowTitle(doc->path,bufferName(*doc),
+            doc->modified,settings_.shortTitleBar));
     } else {
         host_.setWindowTitle("NotepadSharp");
     }
@@ -971,8 +1036,8 @@ void App::openPath(const std::string &path) {
     send(SCI_EMPTYUNDOBUFFER);
     send(SCI_SETSAVEPOINT);
     send(SCI_SETCHANGEHISTORY,changeHistory);
-    doc->path = path;
-    doc->language = -1; doc->customLanguage.clear();
+    doc->path = path; doc->bufferName.clear(); doc->tabRenamed = false;
+    doc->language = -1; doc->languageFromMenu = false; doc->customLanguage.clear();
     observeDisk(*doc); rememberFile(path);
     applyReadOnly(*doc);
     doc->modified = false;
@@ -990,7 +1055,7 @@ bool App::save(Doc &doc, bool forceDialog) {
     }
     std::string path = doc.path;
     if (forceDialog || path.empty()) {
-        path = host_.promptSavePath(doc.path.empty() ? "未命名.txt" : fileNameOf(doc.path));
+        path = host_.promptSavePath(bufferName(doc));
         if (path.empty()) {
             return false;
         }
@@ -1008,7 +1073,8 @@ bool App::save(Doc &doc, bool forceDialog) {
         return false;
     }
     if ((path == doc.path || (samePath && !compareError)) && (doc.diskChanged || diskChanged(doc) || diskContentChanged(doc))) {
-        if (!host_.askOverwriteExternal("磁盘上的文件已被修改或移除。是否仍用编辑器内容覆盖？\n" + path)) return false;
+        if (!host_.askOverwriteExternal(nativeMessage(settings_,"ConfirmOverwriteExternal","确认覆盖外部修改",
+            "磁盘上的文件已被修改或移除。是否仍用编辑器内容覆盖？\n$STR_REPLACE$",0,&path))) return false;
     }
     std::string encoded;
     if (!TextEncoding::encodeEditorText(data, doc.encoding, encoded, error)) { host_.alert(error); return false; }
@@ -1019,7 +1085,8 @@ bool App::save(Doc &doc, bool forceDialog) {
         else host_.alert(error);
         return false;
     }
-    doc.path = path; doc.absentPlaceholder = false;
+    if (doc.path != path && !doc.languageFromMenu) { doc.language = -1; doc.customLanguage.clear(); }
+    doc.path = path; doc.bufferName.clear(); doc.tabRenamed = false; doc.absentPlaceholder = false;
     observeDisk(doc); rememberFile(path);
     doc.savedEncoding = doc.encoding;
     doc.savedDiskHash = diskHash(encoded); doc.savedDiskHashKnown = true;
@@ -1075,14 +1142,22 @@ bool App::saveAll(bool confirm) {
 }
 
 void App::closeActive() {
-    Doc *doc = active();
+    if (const auto *doc = active()) closeDocument(doc->id,true);
+}
+
+void App::closeDocument(int id,bool confirm) {
+    Doc *doc = findDoc(id);
     if (!doc) {
         return;
     }
-    if (!confirmClose(*doc)) {
+    if (confirm && !confirmClose(*doc)) {
         return;
     }
-    const int id = doc->id;
+    doc = findDoc(id);
+    if (!doc) return;
+    onTabChanged(id);
+    doc = findDoc(id);
+    if (!doc) return;
     if (!doc->path.empty() && !doc->transient) { closedFiles_.push_back(doc->path); if (closedFiles_.size() > 20) closedFiles_.erase(closedFiles_.begin()); }
     searchHits_.clear(); searchHitIndex_ = -1;
     host_.invalidateSearchResults();
@@ -1139,9 +1214,10 @@ void App::onCommand(Command command) {
         if (!host_.fileCommand(command)) host_.alert("文件与实例操作需要由主窗口执行。");
         return;
     }
-    if ((command >= CmdTab1 && command <= CmdPreviousDocumentSwitcher) || command == CmdTabDropdown ||
+    if ((command >= CmdFocusProjectPanel1 && command <= CmdFocusDocumentList) ||
+        (command >= CmdTab1 && command <= CmdPreviousDocumentSwitcher) || command == CmdTabDropdown ||
         (command >= CmdTabMoveFirst && command <= CmdTabMoveLast) ||
-        (command >= CmdOriginalWindowTabBase && command < CmdOriginalWindowTabBase+40)) {
+        (command >= CmdOriginalWindowTabBase && command <= CmdOriginalWindowTabLast)) {
         if (!host_.windowCommand(command)) host_.alert("标签与窗口操作需要由主窗口执行。");
         return;
     }
@@ -1157,6 +1233,7 @@ void App::onCommand(Command command) {
             completionCapture_.reset(); pendingCompletion_ = false;
             apiDoc_ = 0;
             doc->language = command == CmdLanguageBase ? -1 : command - CmdLanguageBase;
+            doc->languageFromMenu = command != CmdLanguageBase;
             doc->customLanguage.clear();
             applyLexer(*doc); applyView(doc->id); updateStatus();
         }
@@ -1187,14 +1264,20 @@ void App::onCommand(Command command) {
         setTabColor(command == CmdTabColorNone ? -1 : TabColours::palette(command-CmdTabColor1)); break;
     }
     case CmdRenameFile: {
-        const auto *doc = active(); if (!doc || doc->path.empty()) break;
-        const auto path = host_.promptSavePath(fileNameOf(doc->path));
+        const auto *doc = active(); if (!doc || doc->transient) break;
+        if (doc->path.empty()) {
+            std::string name;
+            if (host_.promptRenameTab(bufferName(*doc),name)) renameActiveTab(name);
+            break;
+        }
+        const auto path = host_.promptSavePath(fileNameOf(doc->path),CmdRenameFile);
         if (!path.empty()) renameActiveFile(path); break;
     }
     case CmdDeleteFile: deleteActiveFile(); break;
     case CmdCompletePath: completePath(); break;
     case CmdNew: {
         Doc doc;
+        doc.bufferName = nextUntitledName();
         doc.language = settings_.defaultLanguage ? settings_.defaultLanguage : -1;
         doc.id = host_.createEditor();
         docs_.push_back(doc);
@@ -1389,6 +1472,37 @@ void App::onNotify(int docId, const SCNotification *notification) {
     const bool current = active() && active()->id == docId;
     switch (notification->nmhdr.code) {
     case SCN_DOUBLECLICK:
+        if (current && notification->modifiers == SCMOD_CTRL && !selectingDelimiter_) {
+            const auto click = notification->position < 0 ? sendTo(docId,SCI_GETCURRENTPOS) : notification->position;
+            const auto revision = doc->revision;
+            const auto length = sendTo(docId,SCI_GETLENGTH);
+            const auto left = settings_.leftDelimiter,right = settings_.rightDelimiter;
+            const bool entire = settings_.delimiterEntireDocument;
+            struct Guard {
+                bool &busy; Host &host;
+                Guard(bool &value,Host &h) : busy(value),host(h) { busy = true; }
+                ~Guard() { host.selectionProgress(0,true); busy = false; }
+            } guard(selectingDelimiter_,host_);
+            const auto valid = [&] {
+                const auto *live = findDoc(docId);
+                return live && active() && active()->id == docId && live->revision == revision &&
+                    sendTo(docId,SCI_GETLENGTH) == length;
+            };
+            uint64_t ticks = 0;
+            try {
+                EditorTextCursor text([&](unsigned m,uintptr_t w,intptr_t l) { return sendTo(docId,m,w,l); },
+                    static_cast<uint64_t>(length),[&] {
+                        if (!valid() || !host_.selectionProgress(++ticks*1024,false)) return false;
+                        return valid();
+                    });
+                const auto selected = selectDelimitedText(text,static_cast<uint64_t>(click),left,right,entire);
+                if (selected.found && valid()) {
+                    sendTo(docId,SCI_SETCURRENTPOS,selected.caret);
+                    sendTo(docId,SCI_SETANCHOR,selected.anchor);
+                }
+            } catch (const std::exception &e) { host_.findFeedback(e.what()); }
+            break;
+        }
         if (current && !notification->modifiers && settings_.urlStyle &&
             sendTo(docId,SCI_INDICATORVALUEAT,UrlIndicator,notification->position)) {
             const auto a = sendTo(docId,SCI_INDICATORSTART,UrlIndicator,notification->position);

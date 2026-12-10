@@ -414,13 +414,14 @@ inline void runSearchTests(const std::filesystem::path &temporary) {
         control->SendMsg(SCI_SETSEL,firstOldMatch,firstOldMatch);
         panel->navigateNext(true);
         require(selected==14,"F4 advances within active historical batch rather than latest search");
-        control->SendMsg(SCI_SETSEL,0,0);
+        control->SendMsg(SCI_SELECTALL);
         auto *copyPaths=wxWindow::FindWindowByName("search_copy_paths",panel);
         wxCommandEvent copy(wxEVT_BUTTON,copyPaths->GetId()); copyPaths->GetEventHandler()->ProcessEvent(copy);
         wxTextDataObject clipboard;
         require(wxTheClipboard->Open(),"open copied search paths clipboard");
         const bool copied=wxTheClipboard->GetData(clipboard); wxTheClipboard->Close();
-        require(copied && clipboard.GetText()=="a.cpp\nb.txt\nc.txt\n","copy paths deduplicates matching files across historical batches");
+        require(copied && clipboard.GetText()=="c.txt\na.cpp\nb.txt\n",
+            "copy selected paths deduplicates historical files in their displayed order with single native line endings");
         panel->setProgress("running",true);
         require(!panel->replacementEnabled(),"running search prevents applying prior preview");
         panel->clearHistory();

@@ -1,4 +1,5 @@
 #include "DiskNavigation.h"
+#include "DelimiterTextCursor.h"
 #include "Scintilla.h"
 #include "SearchWord.h"
 #include <stdexcept>
@@ -166,6 +167,33 @@ unsigned plain(unsigned message,bool &extend) {
 bool diskRectangleNavigationMessage(unsigned message) {
     return message == SCI_CHARLEFTRECTEXTEND || message == SCI_CHARRIGHTRECTEXTEND ||
         message == SCI_HOMERECTEXTEND || message == SCI_VCHOMERECTEXTEND || message == SCI_LINEENDRECTEXTEND;
+}
+bool diskDelimiterSelection(const DiskDocument &document,uint64_t click,uint32_t left,uint32_t right,
+    bool entire,DelimiterSelection &result,DiskDocument::Progress &progress,std::string &error) {
+    error.clear();
+    try {
+        if (progress.cancel) throw std::runtime_error("分隔符选择已取消。");
+        uint64_t length = 0,position = 0;
+        if (!document.utf8Position(document.size(),length,progress,error) ||
+            !document.utf8Position(click,position,progress,error)) throw std::runtime_error(error);
+        DelimiterTextCursor text(length,[&](uint64_t p,uint64_t &begin,std::string &bytes) {
+            uint64_t raw = 0;
+            if (!document.sourcePosition(p > 8192 ? p-8192 : 0,raw,progress,error))
+                throw std::runtime_error(error);
+            DiskDocument::Page page;
+            if (!document.textPage(raw,page,error) || !document.utf8Position(page.begin,begin,progress,error))
+                throw std::runtime_error(error);
+            progress.bytes += page.bytes.size();
+            bytes = std::move(page.text);
+        },[&] { return !progress.cancel.load(); });
+        auto selection = selectDelimitedText(text,position,left,right,entire);
+        if (selection.found &&
+            (!document.sourcePosition(selection.anchor,selection.anchor,progress,error) ||
+             !document.sourcePosition(selection.caret,selection.caret,progress,error)))
+            throw std::runtime_error(error);
+        if (progress.cancel) throw std::runtime_error("分隔符选择已取消。");
+        result = selection; return true;
+    } catch (const std::exception &e) { error = e.what(); return false; }
 }
 bool diskFilenameAtCaret(const DiskDocument &document,uint64_t caret,uint64_t maximum,std::string &word,
     DiskDocument::Progress &progress,std::string &error) {

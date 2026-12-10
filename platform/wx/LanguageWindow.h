@@ -8,6 +8,13 @@ public:
     virtual ~LanguageLayout() = default;
 };
 
+inline wxLayoutDirection interfaceLayoutDirection(const wxWindow *window) {
+    // Native containers and editors may report a different text direction.
+    for (auto *ancestor=window;ancestor;ancestor=ancestor->GetParent())
+        if (dynamic_cast<const LanguageLayout *>(ancestor)) return ancestor->GetLayoutDirection();
+    return window ? window->GetLayoutDirection() : wxLayout_LeftToRight;
+}
+
 template<class Base>
 class LanguageWindow : public Base, public LanguageLayout {
 public:
@@ -15,8 +22,7 @@ public:
 #ifdef __WXOSX_COCOA__
     wxLayoutDirection GetLayoutDirection() const override {
         if (direction_ != wxLayout_Default) return direction_;
-        const auto *parent = this->GetParent();
-        return parent ? parent->GetLayoutDirection() : wxLayout_LeftToRight;
+        return interfaceLayoutDirection(this->GetParent());
     }
     void SetLayoutDirection(wxLayoutDirection direction) override {
         direction_ = direction;

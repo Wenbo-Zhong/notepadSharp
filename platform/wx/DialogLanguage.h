@@ -17,6 +17,17 @@ class DialogLanguage {
     static wxString W(const std::string &text) { return wxString::FromUTF8(text); }
     static std::string U(const wxString &text) { return std::string(text.utf8_string()); }
 public:
+    void tooltip(wxWindow *control,const std::string &key,const std::string &fallback) {
+        bindings_.push_back([control,key,fallback](const EditorSettings &settings) {
+            control->SetToolTip(W(nativeMiscString(settings,key,fallback)));
+        });
+    }
+    void misc(wxWindow *control,const std::string &key) {
+        const auto original=U(control->GetLabel());
+        bindings_.push_back([control,key,original](const EditorSettings &settings) {
+            control->SetLabel(W(nativeMiscString(settings,key,original))); control->InvalidateBestSize();
+        });
+    }
     void listColumn(wxListCtrl *control,int column,const std::string &path,const std::string &name = "name") {
         wxListItem item; item.SetMask(wxLIST_MASK_TEXT);
         if (!control->GetColumn(column,item)) return;

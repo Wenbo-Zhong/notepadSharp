@@ -4,8 +4,13 @@
 #include <algorithm>
 #include <filesystem>
 
-bool App::setCustomLanguages(const std::vector<CustomLanguage> &languages) {
+bool App::setCustomLanguages(const std::vector<CustomLanguage> &languages,
+        const std::string &previousName,const std::string &newName) {
     if (!validateCustomLanguages(languages,settings_.resources)) return false;
+    if ((!previousName.empty() || !newName.empty()) &&
+        (previousName.empty() || newName.empty() || previousName == customLanguageTemplateKey ||
+         !customLanguageFor(customLanguages_,{},previousName) ||
+         (newName != customLanguageTemplateKey && !customLanguageFor(languages,{},newName)))) return false;
     if (customLanguageLoadFailed_) { host_.alert("语言目录尚未成功载入，请修复文件并重新载入后再保存。"); return false; }
     auto candidate = languages;
     if (stateLock_ != -1) {
@@ -15,12 +20,21 @@ bool App::setCustomLanguages(const std::vector<CustomLanguage> &languages) {
         }
         if (!error.empty()) host_.alert(error);
     }
+    // The original notifies every buffer using this UDL, including languages
+    // detected from a filename. Resolve those references against the old library.
+    if (!previousName.empty()) for (auto &doc : docs_) {
+        const auto previous=syntaxForDocument(doc.id).custom;
+        if (doc.customLanguage != customLanguageTemplateKey && previous && previous->name==previousName) {
+            doc.language=-1; doc.customLanguage=newName;
+        }
+    }
     customLanguages_ = std::move(candidate); ++customLanguageRevision_;
     for (auto &doc : docs_) {
         if (!doc.customLanguage.empty() && doc.customLanguage != customLanguageTemplateKey &&
             !customLanguageFor(languages,doc.path,doc.customLanguage)) doc.customLanguage.clear();
         applyLexer(doc);
     }
+    if (!previousName.empty()) host_.customLanguageReassigned(previousName,newName);
     touchTitles(); host_.settingsChanged(settings()); return true;
 }
 bool App::reloadCustomLanguages(std::string &error) {
@@ -38,8 +52,10 @@ bool App::reloadCustomLanguages(std::string &error) {
 }
 bool App::chooseCustomLanguage(const std::string &name) {
     auto *doc = active();
-    if (!doc || doc->transient || (name != customLanguageTemplateKey && !customLanguageFor(customLanguages_,doc->path,name))) return false;
+    if (!doc || doc->transient || (name != customLanguageTemplateKey &&
+        !customLanguageFor(customLanguages_,documentIdentity(*doc),name))) return false;
     stopMacro(); apiDoc_ = 0; doc->language = -1; doc->customLanguage = name;
+    doc->languageFromMenu = true;
     applyLexer(*doc); updateStatus(); return true;
 }
 bool App::setCustomLanguageTemplate(const CustomLanguage &language) {

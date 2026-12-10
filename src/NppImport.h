@@ -5,8 +5,9 @@
 #include "Tools.h"
 
 struct NppSessionFile {
-    std::string path,backup,encoding,language;
+    std::string path,backup,encoding,language,bufferName,originalFilename;
     bool legacyPositions = false,readOnly = false,pinned = false,selected = false;
+    bool tabRenamed = false;
     int tabColor = -1;
     SessionViews views;
 };

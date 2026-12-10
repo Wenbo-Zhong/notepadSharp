@@ -105,6 +105,7 @@ inline PagedSession DiskEditorFrame::sessionState(bool snapshot) const {
     }
     PagedSession state;
     state.path = document_ ? document_->path() : recoveryInput_ ? std::string() : input_;
+    state.bufferName = bufferName_; state.tabRenamed = tabRenamed_;
     state.encoding = document_ ? document_->encoding() : "UTF-8";
     state.originalCharset = document_ && document_->originalCharset();
     if (snapshot && document_) state.recovery = document_->manifest();
@@ -203,6 +204,7 @@ inline void DiskEditorFrame::refreshOtherPane() {
 }
 
 inline void DiskEditorFrame::restoreSession(const PagedSession &state) {
+    bufferName_ = state.bufferName; tabRenamed_ = state.tabRenamed;
     if (busy_ || !document_) {
         stableSession_ = state; pendingSession_ = std::make_unique<PagedSession>(state); return;
     }
@@ -214,6 +216,7 @@ inline void DiskEditorFrame::restoreSession(const PagedSession &state) {
             pinned_ = state.pinned; tabColor_ = state.tabColor; readOnly_ = state.readOnly; autoComplete_ = state.autoComplete;
             updateTitle();
             bookmarks_ = state.bookmarks; bookmarkSnapshot_.reset(); bookmarkVersion_.clear(); bookmarkDraft_ = false;
+            bookmarks_.setRangeLimit(limits_.bookmarkRanges);
             refreshingViews_ = true;
             if (editor_ != views_->primary()) swapPane();
             views_->setDual(state.dual,state.horizontal);
@@ -261,9 +264,10 @@ inline void DiskEditorFrame::prepareShutdown(const std::function<void(bool)> &fi
         SetStatusText("请等待或取消当前后台任务后再退出。"); finish(false); return;
     }
     if (!hasUnsavedChanges()) { shutdownPrepared_ = true; enable(false); finish(true); return; }
-    const auto answer = wxMessageBox("保存分页文件的修改后退出？","未保存修改",wxYES_NO|wxCANCEL|wxICON_QUESTION,this);
-    if (answer == wxCANCEL) { finish(false); return; }
-    if (answer == wxNO) { shutdownPrepared_ = true; enable(false); finish(true); return; }
+    const auto answer = askNativeDocumentSave(this,application_ ? application_->settings() : EditorSettings{},
+        path().empty() ? bufferName() : path());
+    if (answer != wxID_YES && answer != wxID_NO) { finish(false); return; }
+    if (answer == wxID_NO) { shutdownPrepared_ = true; enable(false); finish(true); return; }
     applyPage([this,finish] {
         const auto target = document_->path(); const bool backup = backup_->GetValue();
         const auto settings = application_ ? application_->settings() : EditorSettings{};

@@ -148,8 +148,9 @@ bool App::referenceCommand(Command command) {
     case CmdCopyFullPath:
     case CmdCopyFileName:
     case CmdCopyDirectory:
-        if (active() && !active()->path.empty()) {
-            const auto path = fs::absolute(fs::u8path(active()->path));
+        if (active()) {
+            const auto path = active()->path.empty() ? fs::u8path(bufferName(*active())) :
+                fs::absolute(fs::u8path(active()->path));
             const auto text = command == CmdCopyFileName    ? path.filename().u8string()
                               : command == CmdCopyDirectory ? path.parent_path().u8string()
                                                             : path.u8string();
@@ -390,7 +391,7 @@ void App::saveCopy() {
     auto *doc = active();
     if (!doc)
         return;
-    auto path = host_.promptSavePath("copy.txt");
+    auto path = host_.promptSavePath("copy.txt",CmdSaveCopy);
     if (path.empty())
         return;
     std::error_code ec;
@@ -412,7 +413,27 @@ bool App::reloadEncoded(const std::string &forcedEncoding,bool discardConfirmed,
     auto *doc = active();
     if (!doc || doc->path.empty() || doc->transient)
         return false;
+    if (!forcedEncoding.empty() && !discardConfirmed) {
+        const int id = doc->id;
+        if (!approveCharsetChange(id)) return false;
+        doc = findDoc(id);
+        if (!doc) return false;
+        discardConfirmed = true;
+    }
     return reloadDocument(*doc,forcedEncoding,discardConfirmed,outputEncoding);
+}
+bool App::approveCharsetChange(int id) {
+    auto *doc = findDoc(id);
+    if (!doc) return false;
+    const bool dirty = doc->modified || sendTo(id,SCI_GETMODIFY);
+    if (dirty) {
+        if (!host_.askEncodingSave(nativeMessage(settings_,"SaveCurrentModifWarning","保存当前修改",
+            "请先保存当前修改。保存后的修改将无法撤销。\n\n继续？"),displayName(*doc))) return false;
+        doc = findDoc(id);
+        return doc && save(*doc,false);
+    }
+    return !sendTo(id,SCI_CANUNDO) || host_.askEncodingLoss(nativeMessage(settings_,
+        "LoseUndoAbilityWarning","丢失撤销能力","此前保存的修改将无法撤销。\n\n继续？"));
 }
 bool App::reloadDocument(Doc &document,const std::string &forcedEncoding,bool discardConfirmed,
     const std::string &outputEncoding,bool goEnd) {
@@ -420,9 +441,11 @@ bool App::reloadDocument(Doc &document,const std::string &forcedEncoding,bool di
     const auto send = [this,doc](unsigned m,uintptr_t w = 0,intptr_t l = 0) {
         return sendTo(doc->id,m,w,l);
     };
-    // Save/Discard/Cancel uses the same unsaved-work policy as closing a document.
-    if (!discardConfirmed && !confirmClose(*doc))
-        return false;
+    if (!discardConfirmed && (doc->modified || send(SCI_GETMODIFY))) {
+        const auto choice = host_.askReloadDocument(nativeMessage(settings_,"DocReloadWarning","重新载入",
+            "放弃当前修改，重新载入磁盘文件？"),displayName(*doc));
+        if (choice == SaveChoice::Cancel || (choice == SaveChoice::Save && !save(*doc,false))) return false;
+    }
     std::ifstream in(fs::u8path(doc->path), std::ios::binary);
     if (!in) {
         host_.alert("无法重新读取文件，当前内容保留。");

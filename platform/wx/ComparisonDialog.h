@@ -3,13 +3,14 @@
 #include "DirectorySync.h"
 #include "DiskComparisonFrame.h"
 #include "EditorBridge.h"
+#include "NativeMessageDialog.h"
 #include <wx/wx.h>
 #include <wx/listctrl.h>
 #include <wx/choice.h>
 #include <filesystem>
 #include <functional>
 
-class ComparisonDialog final : public wxDialog {
+class ComparisonDialog final : public LanguageDialog {
     CompareFile left_,right_;
     std::string leftText_,rightText_;
     std::vector<DiffHunk> hunks_;
@@ -18,7 +19,7 @@ class ComparisonDialog final : public wxDialog {
     wxStaticText *status_;
     std::function<bool(const std::string &,const std::string &,std::string &)> apply_;
     ResourceLimits limits_;
-    void alert(const std::string &s) { wxMessageBox(wxString::FromUTF8(s),"文件比较",wxOK|wxICON_ERROR,this); }
+    void alert(const std::string &s) { showInterfaceMessage(this,wxString::FromUTF8(s),"文件比较",wxOK|wxICON_ERROR); }
     static void fill(EditorBridge *editor,const std::string &text) {
         editor->send(SCI_SETREADONLY,0,0); editor->send(SCI_CLEARALL,0,0);
         editor->send(SCI_ADDTEXT,text.size(),reinterpret_cast<intptr_t>(text.data()));
@@ -51,17 +52,21 @@ class ComparisonDialog final : public wxDialog {
 public:
     ComparisonDialog(wxWindow *parent,CompareFile left,CompareFile right,
         std::function<bool(const std::string &,const std::string &,std::string &)> apply = {},const ResourceLimits &limits = {})
-        : wxDialog(parent,wxID_ANY,"文件比较与合并",wxDefaultPosition,wxSize(1100,750),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),
+        : LanguageDialog(parent,wxID_ANY,"文件比较与合并",wxDefaultPosition,wxSize(1100,750),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),
           left_(std::move(left)),right_(std::move(right)),leftText_(left_.text),rightText_(right_.text),apply_(std::move(apply)),limits_(limits) {
         auto *root = new wxBoxSizer(wxVERTICAL),*body = new wxBoxSizer(wxHORIZONTAL);
+        // Merge commands refer to visual left/right, independent of interface direction.
+        auto *documents = new LanguagePanel(this);
+        documents->SetName("comparison_documents");
+        documents->SetLayoutDirection(wxLayout_LeftToRight);
         for (int side = 0; side < 2; ++side) {
             auto *column = new wxBoxSizer(wxVERTICAL);
-            column->Add(new wxStaticText(this,wxID_ANY,wxString::FromUTF8(side ? right_.path : left_.path)),0,wxEXPAND|wxALL,FromDIP(6));
-            auto *editor = new EditorBridge(this,[](const SCNotification &) {});
+            column->Add(new wxStaticText(documents,wxID_ANY,wxString::FromUTF8(side ? right_.path : left_.path)),0,wxEXPAND|wxALL,FromDIP(6));
+            auto *editor = new EditorBridge(documents,[](const SCNotification &) {});
             editor->send(SCI_SETCODEPAGE,SC_CP_UTF8,0); editor->send(SCI_SETMARGINTYPEN,0,SC_MARGIN_NUMBER); editor->send(SCI_SETMARGINWIDTHN,0,52);
             (side ? rightEditor_ : leftEditor_) = editor; column->Add(editor,1,wxEXPAND); body->Add(column,1,wxEXPAND|wxALL,FromDIP(6));
         }
-        root->Add(body,1,wxEXPAND);
+        documents->SetSizer(body); root->Add(documents,1,wxEXPAND);
         list_ = new wxListBox(this,wxID_ANY,wxDefaultPosition,FromDIP(wxSize(-1,125))); root->Add(list_,0,wxEXPAND|wxALL,FromDIP(6));
         status_ = new wxStaticText(this,wxID_ANY,{}); root->Add(status_,0,wxALL,FromDIP(6));
         auto *buttons = new wxBoxSizer(wxHORIZONTAL);
@@ -104,7 +109,7 @@ public:
     const std::string &rightText() const { return rightText_; }
 };
 
-class DirectoryComparisonFrame final : public wxFrame {
+class DirectoryComparisonFrame final : public LanguageFrame {
     ResourceLimits limits_;
     std::string left_,right_;
     std::unique_ptr<DirectoryComparison> task_;
@@ -139,7 +144,7 @@ class DirectoryComparisonFrame final : public wxFrame {
     }
 public:
     DirectoryComparisonFrame(wxWindow *parent,std::string left,std::string right,const ResourceLimits &limits = {},std::string stateDirectory = {})
-        : wxFrame(parent,wxID_ANY,"目录比较",wxDefaultPosition,wxSize(1000,680)),limits_(limits),left_(std::move(left)),right_(std::move(right)),task_(std::make_unique<DirectoryComparison>(left_,right_)),
+        : LanguageFrame(parent,wxID_ANY,"目录比较",wxDefaultPosition,wxSize(1000,680)),limits_(limits),left_(std::move(left)),right_(std::move(right)),task_(std::make_unique<DirectoryComparison>(left_,right_)),
           stateDirectory_(std::move(stateDirectory)),timer_(this) {
         auto *root = new wxBoxSizer(wxVERTICAL);
         root->Add(new wxStaticText(this,wxID_ANY,wxString::FromUTF8("左："+left_+"\n右："+right_+"\n双击文件打开比较与合并；按相对路径比较，不跟随符号链接。")),0,wxALL,FromDIP(8));
@@ -176,7 +181,7 @@ public:
             button->Bind(wxEVT_BUTTON,[this,command](wxCommandEvent &) {
                 if (command == "同步预览 左 → 右" || command == "同步预览 右 → 左") prepareSync(command == "同步预览 左 → 右");
                 else if (command == "应用同步预览") {
-                    if (wxMessageBox("应用选中的预览项？未选择时应用全部。镜像可能删除文件或目录树；原目录会保留供整次回滚。","目录同步",wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION,this) == wxYES) applySync();
+                    if (showInterfaceMessage(this,"应用选中的预览项？未选择时应用全部。镜像可能删除文件或目录树；原目录会保留供整次回滚。","目录同步",wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION) == wxID_YES) applySync();
                 } else if (command == "回滚上次同步") {
                     if (sync_) return;
                     if (rollbackPath_.empty()) {
@@ -184,7 +189,7 @@ public:
                         if (dialog.ShowModal() != wxID_OK) return;
                         rollbackPath_ = dialog.GetPath().ToStdString(wxConvUTF8);
                     }
-                    if (wxMessageBox("恢复此次同步前的两侧目录？如果同步后有新修改，回滚将拒绝执行。","整次回滚",wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION,this) == wxYES) rollbackSync();
+                    if (showInterfaceMessage(this,"恢复此次同步前的两侧目录？如果同步后有新修改，回滚将拒绝执行。","整次回滚",wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION) == wxID_YES) rollbackSync();
                 } else if (command == "重新比较") {
                     if (sync_ || !task_->done()) return;
                     preview_ = comparisonComplete_ = false; syncPlan_ = {}; apply_->Disable();
@@ -200,7 +205,7 @@ public:
                 const auto index = static_cast<size_t>(list_->GetItemData(event.GetIndex()));
                 if (index >= syncPlan_.files.size()) return;
                 wxArrayString names; names.Add("保留左侧（左侧已删除时删除右侧）"); names.Add("保留右侧（右侧已删除时删除左侧）"); names.Add("跳过");
-                wxSingleChoiceDialog dialog(this,"此选择应用于该文件或整个目录树。",wxString::FromUTF8(syncPlan_.files[index].relative),names);
+                LanguageWindow<wxSingleChoiceDialog> dialog(this,"此选择应用于该文件或整个目录树。",wxString::FromUTF8(syncPlan_.files[index].relative),names);
                 if (dialog.ShowModal() == wxID_OK) resolveSync(index,dialog.GetSelection() == 0 ? DirectorySyncChoice::Left :
                     dialog.GetSelection() == 1 ? DirectorySyncChoice::Right : DirectorySyncChoice::Skip);
                 return;
@@ -215,7 +220,7 @@ public:
             }
             CompareFile a,b; std::string error;
             if (!readCompareFile(leftPath,a,error,limits_) || !readCompareFile(rightPath,b,error,limits_))
-                wxMessageBox(wxString::FromUTF8(error),"目录比较",wxOK|wxICON_ERROR,this);
+                showInterfaceMessage(this,wxString::FromUTF8(error),"目录比较",wxOK|wxICON_ERROR);
             else { ComparisonDialog dialog(this,std::move(a),std::move(b),{},limits_); dialog.ShowModal(); status_->SetLabel("文件比较已关闭；此目录列表是扫描时的快照。"); }
         });
         Bind(wxEVT_TIMER,[this](wxTimerEvent &) { poll(); });

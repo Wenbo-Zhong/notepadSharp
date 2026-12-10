@@ -15,7 +15,7 @@ inline bool originalRunShortcutValid(int key,bool ctrl,bool alt) {
     return !needsModifier || ctrl || alt;
 }
 
-class RunSaveDialog final : public LanguageDialog {
+class ShortcutSaveDialog final : public LanguageDialog {
     DialogLanguage language_;
     wxTextCtrl *name_;
     wxCheckBox *ctrl_,*alt_,*shift_;
@@ -23,16 +23,30 @@ class RunSaveDialog final : public LanguageDialog {
     std::vector<int> keyCodes_;
     wxStaticText *status_;
     std::function<bool(const std::string &,const std::string &,std::string &)> save_;
+    std::function<wxString(const std::string &)> conflicts_;
     bool validShortcut() const {
         const int selection = key_->GetSelection();
         return selection >= 0 && static_cast<size_t>(selection) < keyCodes_.size() &&
             originalRunShortcutValid(keyCodes_[selection],ctrl_->GetValue(),alt_->GetValue());
     }
-    void updateSave() { FindWindow(wxID_OK)->Enable(!name_->GetValue().empty() && validShortcut()); }
+    std::string shortcut() const {
+        if (key_->GetSelection() <= 0) return {};
+        int flags = 0;
+        if (ctrl_->GetValue()) flags |= wxACCEL_CTRL;
+        if (alt_->GetValue()) flags |= wxACCEL_ALT;
+        if (shift_->GetValue()) flags |= wxACCEL_SHIFT;
+        const wxAcceleratorEntry entry(flags,keyCodes_[key_->GetSelection()],wxID_ANY);
+        return std::string(entry.ToString().utf8_string());
+    }
+    void updateSave() {
+        FindWindow(wxID_OK)->Enable(!name_->GetValue().empty() && validShortcut());
+        if (conflicts_) { status_->SetLabel(conflicts_(shortcut())); Layout(); }
+    }
 public:
-    RunSaveDialog(wxWindow *parent,const EditorSettings &settings,
-        std::function<bool(const std::string &,const std::string &,std::string &)> save)
-        : LanguageDialog(parent,wxID_ANY,"保存运行命令"),save_(std::move(save)) {
+    ShortcutSaveDialog(wxWindow *parent,const EditorSettings &settings,
+        std::function<bool(const std::string &,const std::string &,std::string &)> save,
+        std::function<wxString(const std::string &)> conflicts = {},const wxString &title = "保存运行命令")
+        : LanguageDialog(parent,wxID_ANY,title),save_(std::move(save)),conflicts_(std::move(conflicts)) {
         SetName("run_save");
         auto *root = new wxBoxSizer(wxVERTICAL);
         auto *label = new wxStaticText(this,wxID_ANY,"名称");
@@ -81,19 +95,12 @@ public:
         updateSave();
         Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
             const auto name = std::string(name_->GetValue().utf8_string());
-            std::string key,error;
+            std::string error;
             if (name.empty()) { status_->SetLabel("请填写名称。"); name_->SetFocus(); return; }
             if (!validShortcut()) {
                 status_->SetLabel("字母、数字、空格、退格和回车快捷键需要 Ctrl 或 Alt。"); updateSave(); return;
             }
-            if (key_->GetSelection() > 0) {
-                int flags = 0;
-                if (ctrl_->GetValue()) flags |= wxACCEL_CTRL;
-                if (alt_->GetValue()) flags |= wxACCEL_ALT;
-                if (shift_->GetValue()) flags |= wxACCEL_SHIFT;
-                const wxAcceleratorEntry entry(flags,keyCodes_[key_->GetSelection()],wxID_ANY);
-                key = std::string(entry.ToString().utf8_string());
-            }
+            const auto key = shortcut();
             if (!save_(name,key,error)) { status_->SetLabel(wxString::FromUTF8(error)); Layout(); return; }
             EndModal(wxID_OK);
         },wxID_OK);
@@ -107,8 +114,8 @@ public:
     inline static constexpr std::array<const char *,11> variables{
         "FULL_CURRENT_PATH","CURRENT_DIRECTORY","FILE_NAME","NAME_PART","EXT_PART","CURRENT_WORD",
         "NPP_DIRECTORY","NPP_FULL_FILE_PATH","CURRENT_LINE","CURRENT_COLUMN","CURRENT_LINESTR"};
-    RunDialog(wxWindow *parent,Run run,Save save)
-        : LanguageDialog(parent,wxID_ANY,"运行..."),run_(std::move(run)),save_(std::move(save)) {
+    RunDialog(wxWindow *parent,Run run,Save save,std::function<wxString(const std::string &)> conflicts = {})
+        : LanguageDialog(parent,wxID_ANY,"运行..."),run_(std::move(run)),save_(std::move(save)),conflicts_(std::move(conflicts)) {
         SetName("run_dialog");
         auto *root = new wxBoxSizer(wxVERTICAL);
         auto *caption = new wxStaticBoxSizer(wxVERTICAL,this,"要运行的程序");
@@ -147,9 +154,9 @@ public:
         Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
             const auto command = std::string(command_->GetValue().utf8_string());
             if (command.empty()) { command_->SetFocus(); return; }
-            RunSaveDialog dialog(this,settings_,[this,command](const std::string &name,const std::string &key,std::string &error) {
+            ShortcutSaveDialog dialog(this,settings_,[this,command](const std::string &name,const std::string &key,std::string &error) {
                 return save_(command,name,key,error);
-            });
+            },conflicts_);
             dialog.ShowModal();
         },wxID_SAVE);
         browse->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
@@ -182,6 +189,7 @@ private:
     wxStaticText *status_;
     Run run_;
     Save save_;
+    std::function<wxString(const std::string &)> conflicts_;
     void remember(const std::string &command) {
         const auto value = wxString::FromUTF8(command);
         int existing = command_->FindString(value,false);

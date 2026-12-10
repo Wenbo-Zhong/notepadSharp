@@ -10,6 +10,7 @@ struct ExternalTool {
 };
 struct ToolContext {
     std::string file, workspace, selection;
+    std::string bufferName; // Display identity without modified or pinned decorations.
     bool selectionTooLarge = false;
     bool selectionUnsupported = false;
     size_t line = 1, column = 1;

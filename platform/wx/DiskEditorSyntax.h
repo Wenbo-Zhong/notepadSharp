@@ -38,7 +38,7 @@ inline void DiskEditorFrame::createSyntaxMenu(wxMenuBar *bar) {
         wxArrayString choices;
         for (const auto &language : languageChoices) choices.Add(DiskEditorUI::wide(language.label));
         if (application_) for (const auto &custom : application_->customLanguages()) choices.Add(DiskEditorUI::wide(custom.name));
-        wxSingleChoiceDialog dialog(this,"选择语言后分析完整文档，可取消。","全文语法",choices);
+        LanguageWindow<wxSingleChoiceDialog> dialog(this,"选择语言后分析完整文档，可取消。","全文语法",choices);
         if (dialog.ShowModal() != wxID_OK) return;
         const int selected = dialog.GetSelection() == 0 ? -1 : dialog.GetSelection();
         SyntaxConfiguration config;
@@ -366,8 +366,8 @@ inline void DiskEditorFrame::braceCommand(int command) {
 
 inline void DiskEditorFrame::showFullPrint(std::shared_ptr<StreamArtifacts::PrintSnapshot> source,
     std::shared_ptr<DiskSyntax> syntax,const PrintSyntax &palette,bool preview,const ResourceLimits &limits,bool prompt) {
-    const auto title = DiskEditorUI::wide(document_->path()+"（全文快照）");
-    PrintContext context; context.file = document_->path();
+    const auto title = DiskEditorUI::wide(bufferName()+"（全文快照）");
+    PrintContext context; context.file = path().empty() ? bufferName() : path();
     auto makePrintout = [&] { return new StreamingTextPrintout(this,title,source,pageSetup_,true,{},syntax,&palette,
         printColours_,limits,printSettings_,context); };
     wxPrintDialogData data(pageSetup_.GetPrintData());
@@ -381,7 +381,8 @@ inline void DiskEditorFrame::showFullPrint(std::shared_ptr<StreamArtifacts::Prin
         wxPrinter printer(&data);
         const bool printed = printer.Print(this,printout.get(),prompt);
         if (!printout->error().empty()) showError(printout->error());
-        else if (!printed && wxPrinter::GetLastError() == wxPRINTER_ERROR) showError("全文打印失败，请检查打印机及页面设置。");
+        else if (!printed && wxPrinter::GetLastError() == wxPRINTER_ERROR)
+            showNativePrintError(this,application_ ? application_->settings() : EditorSettings{});
         else if (printed) pageSetup_.SetPrintData(printer.GetPrintDialogData().GetPrintData());
     }
 }

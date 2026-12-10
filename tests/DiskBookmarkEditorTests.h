@@ -4,6 +4,35 @@ template<class Wait,class Click>
 inline void runDiskBookmarkEditorTests(const std::filesystem::path &root,wxWindow *parent,Wait await,Click click) {
     const auto path = root/"bookmark-editor.txt";
     {
+        const auto budgetPath = root/"bookmark-budget-editor.txt";
+        { std::ofstream out(budgetPath,std::ios::binary); out << "one\ntwo\nthree\nfour\nfive\nsix"; }
+        DiskEditorFrame limited(parent,budgetPath.u8string(),(root/"bookmark-budget-ui-cache").u8string());
+        limited.Show(); await(limited);
+        ResourceLimits limits; limits.bookmarkRanges = 2; limited.setResourceLimits(limits);
+        for (uint64_t line : {1,3}) {
+            limited.gotoLine(line); await(limited);
+            limited.bookmarkCommand(CmdToggleBookmark); await(limited);
+        }
+        limited.gotoLine(5); await(limited);
+        limited.bookmarkCommand(CmdToggleBookmark);
+        require(limited.busy(),"bookmark command uses an asynchronous operation with a captured resource budget");
+        limits.bookmarkRanges = 3; limited.setResourceLimits(limits);
+        await(limited);
+        require(limited.bookmarks().contains(1) && limited.bookmarks().contains(3) &&
+            !limited.bookmarks().contains(5) && limited.bookmarks().ranges().size() == 2 &&
+            limited.statusText().Contains("资源预算") && limited.bookmarks().rangeLimit() == 3,
+            "in-flight bookmark command retains its captured budget while later settings preserve existing markers");
+        limited.bookmarkCommand(CmdToggleBookmark); await(limited);
+        require(limited.bookmarks().contains(5) && limited.bookmarks().rangeLimit() == 3,
+            "raising real paged resource settings permits the previously refused bookmark");
+        const auto state = limited.sessionState();
+        limited.bookmarkCommand(CmdClearBookmarks); await(limited);
+        limited.restoreSession(state); await(limited);
+        require(limited.bookmarks().contains(5) && limited.bookmarks().rangeLimit() == 3,
+            "restoring paged session markers retains the current configured range budget");
+        limited.finishShutdown();
+    }
+    {
         EditorBridge reference(parent);
         const std::string source = "aa\r\nbb\ncc\rdd\n";
         struct Edit { size_t begin,end; std::string text; };

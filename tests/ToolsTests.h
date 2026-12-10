@@ -197,6 +197,23 @@ inline void runToolsTests(const std::filesystem::path &temp) {
                 invocation.argv[3] == context.selection && invocation.argv[4] == "{literal}" && invocation.argv[5] == "7:9" &&
                 invocation.argv[6].empty(),"tool placeholders keep arguments independent including shell-looking selection and empty args");
         context.file.clear(); require(!expandTool(settings.tools[0],context,invocation,error),"saved-file placeholder requires saved file");
+        context.bufferName = "未命名"; context.workspace = temp.u8string();
+        auto original = settings.tools[0]; original.arguments = {
+            "$(FULL_CURRENT_PATH)","$(FILE_NAME)","$(NAME_PART)","$(EXT_PART)","$(CURRENT_DIRECTORY)","{dir}"};
+        require(expandTool(original,context,invocation,error) &&
+            invocation.argv == std::vector<std::string>{original.executable,"未命名","未命名","未命名","","",temp.u8string()},
+            "unsaved original file variables use buffer name and empty parent without workspace fallback");
+        context.bufferName = "临时.测试.cpp";
+        require(expandTool(original,context,invocation,error) && invocation.argv[1] == "临时.测试.cpp" &&
+            invocation.argv[2] == "临时.测试.cpp" && invocation.argv[3] == "临时.测试" && invocation.argv[4] == ".cpp",
+            "original unsaved buffer variables retain Unicode name and split extension");
+        original.commandLine = "program \"$(FULL_CURRENT_PATH)\" \"$(FILE_NAME)\" \"$(NAME_PART)\" \"$(EXT_PART)\" \"$(CURRENT_DIRECTORY)\"";
+        original.executable.clear(); original.arguments.clear();
+        require(expandTool(original,context,invocation,error) && invocation.argv ==
+            std::vector<std::string>{"program","临时.测试.cpp","临时.测试.cpp","临时.测试",".cpp",""},
+            "original Run command line accepts unsaved buffer variables");
+        require(!expandTool(settings.tools[0],context,invocation,error),
+            "unsaved buffer identity does not satisfy saved-file placeholders");
         auto tool = settings.tools[0]; tool.arguments = {"{unknown}"}; require(!expandTool(tool,context,invocation,error),"unknown tool placeholder rejected");
         tool.arguments = {"{selection}"}; context.selection = std::string("a\0b",3);
         require(!expandTool(tool,context,invocation,error),"tool arguments reject NUL");
@@ -207,6 +224,15 @@ inline void runToolsTests(const std::filesystem::path &temp) {
         require(!expandTool(tool,context,invocation,error,budget),"configured expansion budget is enforced");
         std::ofstream(path,std::ios::binary) << "NotepadSharpTools1\n3 0 15 15 15 15\n999\n";
         require(!loadToolSettings(path,loaded) && loaded.tools[0].name == "中文工具","corrupt tool file keeps current settings");
+    }
+    {
+        TestHost host; App app(host); app.start();
+        const auto id = app.activeDocument();
+        host.send(id,SCI_SETTEXT,0,reinterpret_cast<intptr_t>("unsaved content"));
+        app.onCommand(CmdPinTab);
+        const auto context = app.toolContext(temp.u8string());
+        require(context.file.empty() && context.bufferName == "new 1",
+            "actual modified pinned unsaved tab provides undecorated identity while file remains empty");
     }
     {
         ToolSettings settings;

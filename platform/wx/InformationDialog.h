@@ -2,6 +2,7 @@
 #include <wx/wx.h>
 #include <wx/clipbrd.h>
 #include "DialogLanguage.h"
+#include "NativeMessageDialog.h"
 
 class InformationDialog final : public LanguageDialog {
 public:
@@ -20,7 +21,7 @@ public:
         copy->SetName("information_copy");
         copy->Bind(wxEVT_BUTTON,[this,content](wxCommandEvent &) {
             if (!wxTheClipboard->Open()) {
-                wxMessageBox("无法打开剪贴板，请重试。","复制信息",wxOK|wxICON_ERROR,this); return;
+                showInterfaceMessage(this,"无法打开剪贴板，请重试。","复制信息",wxOK|wxICON_ERROR); return;
             }
             wxTheClipboard->SetData(new wxTextDataObject(content)); wxTheClipboard->Close();
         });

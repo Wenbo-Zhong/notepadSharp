@@ -1,13 +1,14 @@
 #pragma once
 #include "App.h"
+#include "LanguageWindow.h"
 #include <wx/wx.h>
 #include <wx/listctrl.h>
 #include <wx/datetime.h>
 
-class HistoryDialog final : public wxDialog {
+class HistoryDialog final : public LanguageDialog {
 public:
     HistoryDialog(wxWindow *parent,App &app)
-        : wxDialog(parent,wxID_ANY,"版本备份与恢复管理",wxDefaultPosition,wxSize(900,640),
+        : LanguageDialog(parent,wxID_ANY,"版本备份与恢复管理",wxDefaultPosition,wxSize(900,640),
                    wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),app_(app) {
         auto *root = new wxBoxSizer(wxVERTICAL);
         root->Add(new wxStaticText(this,wxID_ANY,"选择版本查看内容；恢复会打开未保存副本。原文件仍由保存操作处理。"),0,wxALL,12);

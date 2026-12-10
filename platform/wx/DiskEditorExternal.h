@@ -9,7 +9,7 @@ inline void DiskEditorFrame::activateExternalReload() {
 
 inline void DiskEditorFrame::pollExternalChanges(bool visible,EditorBridge *postReloadView) {
     if (!application_ || following_ || busy() || refreshingViews_ || shutdownPrepared_ ||
-        pollingExternal_ || !document_ || recording_ || playing_ || application_->macroRecording() ||
+        pollingExternal_ || !document_ || path().empty() || recording_ || playing_ || application_->macroRecording() ||
         application_->macroPlaying()) return;
     if (deferredExternalReload_ && visible) { activateExternalReload(); return; }
     const auto settings = application_->settings();
@@ -24,7 +24,8 @@ inline void DiskEditorFrame::pollExternalChanges(bool visible,EditorBridge *post
     if (!current.exists) {
         deferredExternalReload_ = false;
         markExternalUnsynchronized();
-        application_->reportExternalFileMissing(path()); return;
+        if (!application_->approveExternalFileRetention(path())) discardAndClose();
+        return;
     }
     const bool dirty = hasUnsavedChanges();
     const bool reload = application_->approveExternalReload(path(),dirty);

@@ -30,7 +30,9 @@ inline bool DiskEditorFrame::dispatchCommand(int command) {
         SetStatusText("请等待或取消当前分页任务。"); return true;
     }
     if (command >= CmdLanguageBase && command < CmdLanguageBase+languageChoiceCount && application_) {
-        rebuildSyntax(application_->syntaxForPath(path(),command == CmdLanguageBase ? -1 : command-CmdLanguageBase));
+        languageFromMenu_ = command != CmdLanguageBase;
+        rebuildSyntax(application_->syntaxForPath(path().empty() ? bufferName() : path(),
+            command == CmdLanguageBase ? -1 : command-CmdLanguageBase));
         return true;
     }
     if (command >= CmdFoldLevel1 && command <= CmdUnfoldLevel8) {
@@ -89,7 +91,8 @@ inline bool DiskEditorFrame::dispatchCommand(int command) {
     case CmdSave: save(); break;
     case CmdSaveAs: save(true); break;
     case CmdSaveCopy: {
-        const auto target = chooseFilePath("保存副本",true,std::filesystem::u8path(path()).filename().u8string());
+        const auto target = chooseFilePath(nativeCommandString(application_ ? application_->settings() : EditorSettings{},
+            CmdSaveCopy,"保存副本"),true,bufferName());
         if (target.empty()) break;
         applyPage([this,target] {
             start([this,target] { document_->saveCopy(target,progress_,error_); },
@@ -100,21 +103,36 @@ inline bool DiskEditorFrame::dispatchCommand(int command) {
     case CmdReload: reloadSource(); break;
     case CmdRenameFile: {
         if (following_) { SetStatusText("请先停止日志跟随。"); break; }
-        const auto target = chooseFilePath("重命名文件",true,std::filesystem::u8path(path()).filename().u8string());
+        if (path().empty()) {
+            std::string name,trimmed;
+            const auto settings = application_ ? application_->settings() : EditorSettings{};
+            if (promptNativeTabName(this,settings,bufferName(),name) && name != bufferName() &&
+                application_ && application_->validateTabName(name,trimmed)) {
+                bufferName_ = trimmed; tabRenamed_ = true; updateTitle();
+                rebuildSyntax(preferredSyntax(true));
+            }
+            break;
+        }
+        const auto target = chooseFilePath(nativeCommandString(application_ ? application_->settings() : EditorSettings{},
+            CmdRenameFile,"重命名文件"),true,std::filesystem::u8path(path()).filename().u8string());
         if (target.empty()) break;
         applyPage([this,target] {
             start([this,target] { document_->renameSource(target,progress_,error_); },[this] {
                 input_ = document_->path(); updateTitle();
                 if (error_.empty()) observeExternalSource();
-                if (error_.empty() && application_) rebuildSyntax(application_->syntaxForPath(path()));
+                if (error_.empty() && application_) rebuildSyntax(preferredSyntax(true));
             });
         });
         break;
     }
     case CmdDeleteFile:
         if (following_) { SetStatusText("请先停止日志跟随。"); break; }
-        if (wxMessageBox(DiskEditorUI::wide("将文件移入回收站并关闭此文件的所有视图？未保存的编辑将放弃。\n"+path()),"移入回收站",
-            wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION,this) != wxYES) break;
+        {
+            const auto source = path();
+            if (showNativeMessage(this,nativeMessage(application_ ? application_->settings() : EditorSettings{},
+                "DoDeleteOrNot","移入回收站","将文件“$STR_REPLACE$”移入回收站并关闭此文件的所有视图？"
+                "未保存的编辑将放弃。",0,&source),wxOK|wxCANCEL|wxICON_QUESTION) != wxID_OK) break;
+        }
         trashSource();
         break;
     case CmdPinTab: pinned_ = !pinned_; updateTitle(); if (application_) application_->checkpoint(); break;
@@ -124,7 +142,7 @@ inline bool DiskEditorFrame::dispatchCommand(int command) {
     }
     case CmdTabColor: {
         wxArrayString choices; choices.Add("选择颜色"); choices.Add("清除颜色");
-        wxSingleChoiceDialog choice(this,"标签颜色","标签颜色",choices);
+        LanguageWindow<wxSingleChoiceDialog> choice(this,"标签颜色","标签颜色",choices);
         if (choice.ShowModal() != wxID_OK) break;
         if (choice.GetSelection() == 1) tabColor_ = -1;
         else {
@@ -254,14 +272,15 @@ inline bool DiskEditorFrame::dispatchCommand(int command) {
             else {
                 editor_->send(SCI_COPYTEXT,value.size(),reinterpret_cast<intptr_t>(value.data()));
                 if (original) return;
-                wxMessageBox(DiskEditorUI::wide(std::string(StreamArtifacts::hashName(algorithm))+
-                    (hex_ ? "（原始字节）\n" : "（UTF-8 文本字节）\n")+value+"\n已复制到剪贴板。"),"文档哈希",wxOK,this);
+                showInterfaceMessage(this,DiskEditorUI::wide(std::string(StreamArtifacts::hashName(algorithm))+
+                    (hex_ ? "（原始字节）\n" : "（UTF-8 文本字节）\n")+value+"\n已复制到剪贴板。"),"文档哈希",wxOK);
             }
         },true,original); break;
     }
     case CmdMacroToEnd: playMacro(limits_.macroSteps,true); break;
     case CmdMacroRepeat: {
-        const auto count = wxGetNumberFromUser("重复运行当前宏","次数","重复宏",1,1,limits_.macroSteps,this);
+        LanguageWindow<wxNumberEntryDialog> dialog(this,"重复运行当前宏","次数","重复宏",1,1,limits_.macroSteps);
+        const auto count = dialog.ShowModal()==wxID_OK ? dialog.GetValue() : -1;
         if (count > 0) playMacro(static_cast<int>(count)); break;
     }
     case CmdColumnEditor: {
@@ -279,23 +298,28 @@ inline bool DiskEditorFrame::dispatchCommand(int command) {
     case CmdEncodingUtf16BE: convertEncoding("UTF-16 BE"); break;
     case CmdEncodingLatin1: convertEncoding("Latin-1"); break;
     case CmdEncodingChoose: case CmdReopenEncoding: {
-        wxArrayString choices; for (const auto &name : TextEncoding::choices()) choices.Add(DiskEditorUI::wide(name));
-        wxSingleChoiceDialog dialog(this,"选择编码","分页编码",choices);
-        if (dialog.ShowModal() == wxID_OK) {
-            const auto encoding = TextEncoding::choices()[dialog.GetSelection()];
-            if (command == CmdReopenEncoding) reinterpretAs(encoding); else convertEncoding(encoding);
+        const auto encoding = chooseTextEncoding(this,application_ ? application_->settings() : EditorSettings{},
+            document_->encoding(),command == CmdReopenEncoding,command);
+        if (!encoding.empty()) {
+            if (command == CmdReopenEncoding) reinterpretAs(encoding,true); else convertEncoding(encoding);
         }
         break;
     }
     case CmdDefaultCustomLanguage:
-        if (application_) rebuildSyntax(application_->syntaxForPath(path(),-1,customLanguageTemplateKey));
+        if (application_) {
+            languageFromMenu_ = true;
+            rebuildSyntax(application_->syntaxForPath(path().empty() ? bufferName() : path(),-1,customLanguageTemplateKey));
+        }
         break;
     case CmdChooseCustomLanguage: {
         if (!application_) break;
         wxArrayString choices; for (const auto &language : application_->customLanguages()) choices.Add(DiskEditorUI::wide(language.name));
-        wxSingleChoiceDialog dialog(this,"选择自定义语言","全文语法",choices);
-        if (dialog.ShowModal() == wxID_OK)
-            rebuildSyntax(application_->syntaxForPath(path(),-1,application_->customLanguages()[dialog.GetSelection()].name));
+        LanguageWindow<wxSingleChoiceDialog> dialog(this,"选择自定义语言","全文语法",choices);
+        if (dialog.ShowModal() == wxID_OK) {
+            languageFromMenu_ = true;
+            rebuildSyntax(application_->syntaxForPath(path().empty() ? bufferName() : path(),-1,
+                application_->customLanguages()[dialog.GetSelection()].name));
+        }
         break;
     }
     case CmdStatistics:
@@ -315,23 +339,29 @@ inline bool DiskEditorFrame::dispatchCommand(int command) {
     return true;
 }
 
-inline void DiskEditorFrame::reloadSource(bool external,bool goEnd,EditorBridge *endView) {
+inline void DiskEditorFrame::reloadSource(bool external,bool goEnd,EditorBridge *endView,
+    const std::string &forcedEncoding,bool charsetConfirmed) {
+    if (path().empty()) return;
     if (following_) { SetStatusText("请先停止日志跟随。"); return; }
-    if (!external && hasUnsavedChanges() && wxMessageBox("放弃当前修改，重新载入磁盘文件？","重新载入",
-        wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION,this) != wxYES) return;
+    if (!external && !charsetConfirmed && hasUnsavedChanges() && showNativeMessage(this,nativeMessage(
+        application_ ? application_->settings() : EditorSettings{},"DocReloadWarning","重新载入",
+        "放弃当前修改，重新载入磁盘文件？"),wxYES_NO|wxICON_WARNING) != wxID_YES) return;
     const auto target = path();
     auto savedViews = std::make_shared<PagedSession>(sessionState());
     const int endIndex = (endView ? endView : views_->dual() ? views_->primary() : editor_) == views_->secondary() ? 1 : 0;
     auto replacement = std::make_shared<std::unique_ptr<DiskDocument>>();
     const auto openSettings = application_ ? application_->settings() : EditorSettings{};
     deferredExternalReload_ = false;
-    start([this,target,replacement,savedViews,external,openSettings] {
+    start([this,target,replacement,savedViews,external,openSettings,forcedEncoding] {
             *replacement = DiskDocument::open(target,cacheRoot_,progress_,error_);
-            if (*replacement && savedViews->originalCharset && !(*replacement)->contentStart() &&
-                !(*replacement)->reinterpretEncoding(savedViews->encoding,progress_,error_,true)) {
+            const auto charset = forcedEncoding.empty() ?
+                (savedViews->originalCharset ? savedViews->encoding : std::string{}) : forcedEncoding;
+            if (*replacement && !charset.empty() && !(*replacement)->contentStart() &&
+                !(*replacement)->reinterpretEncoding(charset,progress_,error_,
+                    TextEncoding::codecName(charset).compare(0,4,"UTF-") != 0)) {
                 replacement->reset(); return;
             }
-            if (*replacement && !savedViews->originalCharset && !hex_ &&
+            if (*replacement && charset.empty() && !hex_ &&
                 !applyDiskOpeningEncoding(**replacement,openSettings,progress_,error_)) {
                 replacement->reset(); return;
             }

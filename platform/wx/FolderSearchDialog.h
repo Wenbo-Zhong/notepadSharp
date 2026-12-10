@@ -2,13 +2,14 @@
 #include "App.h"
 #include "TextEncoding.h"
 #include "FolderLimitsDialog.h"
+#include "LanguageWindow.h"
 #include <wx/wx.h>
 #include <wx/dirdlg.h>
 #include <wx/wrapsizer.h>
 
 inline FolderRequest promptFolderRequest(wxWindow *parent, const FindRequest &seed, bool replaceMode,
                                          const std::string &workspace) {
-    wxDialog dialog(parent,wxID_ANY,replaceMode?"文件夹替换预览":"在文件夹中查找",
+    LanguageDialog dialog(parent,wxID_ANY,replaceMode?"文件夹替换预览":"在文件夹中查找",
                     wxDefaultPosition,wxDefaultSize,wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
     auto *root = new wxBoxSizer(wxVERTICAL);
     FolderRequest result;
@@ -20,7 +21,7 @@ inline FolderRequest promptFolderRequest(wxWindow *parent, const FindRequest &se
     };
     auto *directory = new wxTextCtrl(&dialog,wxID_ANY,wxString::FromUTF8(workspace));
     directory->SetName("folder_root");
-    auto *directoryRow = new wxPanel(&dialog);
+    auto *directoryRow = new LanguagePanel(&dialog);
     directory->Reparent(directoryRow);
     auto *directorySizer = new wxBoxSizer(wxHORIZONTAL);
     directorySizer->Add(directory,1,wxEXPAND);
@@ -66,7 +67,7 @@ inline FolderRequest promptFolderRequest(wxWindow *parent, const FindRequest &se
     root->Add(buttons,0,wxEXPAND|wxALL,dialog.FromDIP(12));
     if (auto *ok = dynamic_cast<wxButton *>(dialog.FindWindow(wxID_OK))) ok->SetLabel(replaceMode?"生成预览":"开始搜索");
     browse->Bind(wxEVT_BUTTON,[&](wxCommandEvent &) {
-        wxDirDialog choose(&dialog,"选择搜索目录",directory->GetValue());
+        LanguageWindow<wxDirDialog> choose(&dialog,"选择搜索目录",directory->GetValue());
         if (choose.ShowModal()==wxID_OK) directory->SetValue(choose.GetPath());
     });
     dialog.SetSizerAndFit(root); dialog.SetMinSize(dialog.FromDIP(wxSize(640,410))); dialog.CentreOnParent();

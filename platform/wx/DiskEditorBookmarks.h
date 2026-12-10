@@ -46,11 +46,12 @@ inline void DiskEditorFrame::bookmarkCommand(Command command,const std::string &
             DiskDocument::Location at;
             if (!document_->location(std::min(caret,document_->size()),at,progress_,error_)) return;
             auto next = bookmarks_;
+            next.setRangeLimit(limits.bookmarkRanges);
             if (command == CmdToggleBookmark) {
-                if (!next.toggle(at.line)) { error_ = "书签区间超过 100000 个。"; return; }
+                if (!next.toggle(at.line)) { error_ = "书签区间超过全文书签区间资源预算。"; return; }
             } else if (command == CmdClearBookmarks) next.clear();
             else if (command == CmdBookmarkInvert) {
-                if (!next.invert(document_->lineCount())) { error_ = "书签区间超过 100000 个。"; return; }
+                if (!next.invert(document_->lineCount())) { error_ = "书签区间超过全文书签区间资源预算。"; return; }
             } else if (command == CmdNextBookmark || command == CmdPrevBookmark) {
                 *line = next.next(at.line,command == CmdPrevBookmark);
                 if (!*line) error_ = "文档中没有书签行。";

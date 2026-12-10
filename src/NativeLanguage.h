@@ -12,6 +12,20 @@ inline std::string nativeMiscString(const EditorSettings &settings,const std::st
     const auto *text = nativeLanguageAttribute(settings,"MiscStrings/"+key,"value");
     return text ? *text : fallback; // An explicitly empty MiscStrings value is valid in the original.
 }
+inline std::string nativeCommandString(const EditorSettings &settings,int command,const std::string &fallback) {
+    const auto found = settings.commandTranslations.find(command);
+    std::string text = found == settings.commandTranslations.end() ? fallback : found->second;
+    if (const auto tab = text.find('\t'); tab != std::string::npos) text.resize(tab);
+    const auto cjk = text.find("(&");
+    if (cjk != std::string::npos && cjk+3 < text.size() && text[cjk+3] == ')') text.erase(cjk,4);
+    std::string label;
+    for (size_t i = 0;i < text.size();++i) {
+        if (text[i] != '&') label += text[i];
+        else if (i+1 < text.size() && text[i+1] == '&') { label += '&'; ++i; }
+    }
+    if (label.size() > 3 && label.compare(label.size()-3,3,"...") == 0) label.resize(label.size()-3);
+    return label;
+}
 inline bool nativeInterfaceRightToLeft(const EditorSettings &settings) {
     const auto *rtl = nativeLanguageAttribute(settings,"@NativeLanguage","RTL");
     return rtl && *rtl == "yes";

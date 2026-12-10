@@ -5,6 +5,7 @@
 #include "AtomicFile.h"
 #include "SessionArchive.h"
 #include "TabColours.h"
+#include "DocumentNames.h"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -155,7 +156,7 @@ bool App::writeState(const std::string &path, bool snapshot, bool portable) {
         }
     }
     std::ostringstream out;
-    out << "NotepadSharpSession8\n"
+    out << "NotepadSharpSession9\n"
         << fontSize_ << ' ' << fontWeight_ << ' ' << fontItalic_ << ' ' << zoom_ << ' ' << wrap_ << ' '
         << lineNumbers_ << ' ' << whitespace_ << ' ' << eolVisible_ << '\n';
     std::vector<const Doc *> saved;
@@ -173,7 +174,8 @@ bool App::writeState(const std::string &path, bool snapshot, bool portable) {
             << doc->language << ' ' << std::quoted(doc->customLanguage) << ' '
             << doc->userReadOnly << ' '
             << doc->pinned << ' ' << doc->tabColor << ' '
-            << std::quoted(snapshot ? documentText(doc->id) : std::string()) << ' ' << doc->originalCharset << '\n';
+            << std::quoted(snapshot ? documentText(doc->id) : std::string()) << ' ' << doc->originalCharset << ' '
+            << std::quoted(doc->bufferName) << ' ' << doc->tabRenamed << '\n';
     out << "AutoComplete " << autoComplete_ << '\n';
     out << "RecentFiles " << recentFiles_.size() << '\n';
     for (const auto &path : recentFiles_)
@@ -187,11 +189,11 @@ bool App::writeState(const std::string &path, bool snapshot, bool portable) {
         }
     } else paged = host_.pagedSessions(snapshot);
     if (paged.size() > ResourceLimits::mib(settings_.resources.sessionMetadataMiB)/sizeof(PagedSession)) return false;
-    out << "PagedViews9 " << paged.size() << '\n';
+    out << "PagedViews10 " << paged.size() << '\n';
     for (const auto &state : paged) {
         out << std::quoted(state.path) << ' ' << std::quoted(snapshot && !portable ? state.recovery : std::string()) << ' '
             << std::quoted(state.encoding) << ' ' << state.dual << ' ' << state.horizontal << ' ' << state.secondary
-            << ' ' << state.originalCharset << '\n';
+            << ' ' << state.originalCharset << ' ' << std::quoted(state.bufferName) << ' ' << state.tabRenamed << '\n';
         for (const auto &view : state.views)
             out << view.begin << ' ' << view.anchor << ' ' << view.caret << ' ' << view.firstLine << ' '
                 << view.xOffset << ' ' << view.hex << '\n';
@@ -262,8 +264,9 @@ bool App::readState(const std::string &path, bool confirm) {
     std::getline(in,magic);
     if (magic != "NotepadSharpSession2" && magic != "NotepadSharpSession3" && magic != "NotepadSharpSession4" &&
         magic != "NotepadSharpSession5" && magic != "NotepadSharpSession6" && magic != "NotepadSharpSession7" &&
-        magic != "NotepadSharpSession8")
+        magic != "NotepadSharpSession8" && magic != "NotepadSharpSession9")
         return false;
+    const int sessionVersion = magic.back()-'0';
     int fontSize, weight, zoom;
     bool italic, wrap, numbers, whitespace, eolVisible, snapshot;
     size_t count, selected;
@@ -273,7 +276,8 @@ bool App::readState(const std::string &path, bool confirm) {
         zoom > 100 || (count ? selected >= count : selected != 0))
         return false;
     struct Saved {
-        std::string path, encoding, text;
+        std::string path, encoding, text, bufferName;
+        bool tabRenamed = false;
         bool modified, originalCharset = false;
         intptr_t pos;
         int eol;
@@ -296,17 +300,20 @@ bool App::readState(const std::string &path, bool confirm) {
             return false;
         if (magic != "NotepadSharpSession2" && !(in >> item.language))
             return false;
-        if ((magic == "NotepadSharpSession4" || magic == "NotepadSharpSession5" || magic == "NotepadSharpSession6" || magic == "NotepadSharpSession7" || magic == "NotepadSharpSession8") &&
+        if (sessionVersion >= 4 &&
             (!(in >> std::quoted(item.customLanguage)) || item.customLanguage.size() > metadataBudget ||
              item.customLanguage.find_first_of("\r\n\0",0,3) != std::string::npos))
             return false;
         if (magic != "NotepadSharpSession2" && !(in >> item.readOnly))
             return false;
-        if ((magic == "NotepadSharpSession5" || magic == "NotepadSharpSession6" || magic == "NotepadSharpSession7" || magic == "NotepadSharpSession8") && (!(in >> item.pinned >> item.tabColor) || !TabColours::valid(item.tabColor)))
+        if (sessionVersion >= 5 && (!(in >> item.pinned >> item.tabColor) || !TabColours::valid(item.tabColor)))
             return false;
         if (!(in >> std::quoted(item.text)) || item.language < -1 || item.language >= languageChoiceCount)
             return false;
-        if (magic == "NotepadSharpSession8" && !(in >> item.originalCharset)) return false;
+        if (sessionVersion >= 8 && !(in >> item.originalCharset)) return false;
+        if (sessionVersion >= 9 && (!(in >> std::quoted(item.bufferName) >> item.tabRenamed) ||
+            (item.path.empty() ? !validDocumentName(item.bufferName,32768) :
+                !item.bufferName.empty() || item.tabRenamed))) return false;
         if (item.eol < 0 || item.eol > 2 || item.pos < 0 || !TextEncoding::supported(item.encoding) ||
             item.path.size() > 32768 || item.path.find('\0') != std::string::npos)
             return false;
@@ -314,6 +321,11 @@ bool App::readState(const std::string &path, bool confirm) {
         if (snapshot && !TextEncoding::encodeEditorText(item.text, "UTF-8", checked, error))
             return false;
         saved.push_back(std::move(item));
+    }
+    std::set<std::u32string> bufferIdentities;
+    if (sessionVersion >= 9) {
+        for (const auto &item : saved)
+            if (!bufferIdentities.insert(documentNameKey(item.path.empty() ? item.bufferName : item.path)).second) return false;
     }
     bool complete = true;
     std::string feature;
@@ -340,25 +352,28 @@ bool App::readState(const std::string &path, bool confirm) {
     bool selectedPaged = false;
     if (in >> feature) {
         size_t count = 0;
-        if ((feature != "PagedViews1" && feature != "PagedViews2" && feature != "PagedViews3" && feature != "PagedViews4" && feature != "PagedViews5" && feature != "PagedViews6" && feature != "PagedViews7" && feature != "PagedViews8" && feature != "PagedViews9") || !(in >> count) ||
+        if ((feature != "PagedViews1" && feature != "PagedViews2" && feature != "PagedViews3" && feature != "PagedViews4" && feature != "PagedViews5" && feature != "PagedViews6" && feature != "PagedViews7" && feature != "PagedViews8" && feature != "PagedViews9" && feature != "PagedViews10") || !(in >> count) ||
             count > contents.size()/24 || count > (metadataBudget-saved.size()*sizeof(Saved))/sizeof(PagedSession)) return false;
-        const bool charset = feature == "PagedViews9";
-        const bool synchronization = feature == "PagedViews8" || charset;
-        const bool groups = feature == "PagedViews7" || synchronization;
-        const bool metadata = feature == "PagedViews6" || groups;
-        const bool tabs = feature == "PagedViews5" || metadata;
-        const bool shape = feature == "PagedViews4" || tabs;
-        const bool details = feature == "PagedViews3" || shape;
-        const bool hasBookmarks = feature != "PagedViews1";
+        const int pagedVersion = feature == "PagedViews10" ? 10 : feature.back()-'0';
+        const bool names = pagedVersion >= 10,charset = pagedVersion >= 9;
+        const bool synchronization = pagedVersion >= 8,groups = pagedVersion >= 7;
+        const bool metadata = pagedVersion >= 6,tabs = pagedVersion >= 5;
+        const bool shape = pagedVersion >= 4,details = pagedVersion >= 3,hasBookmarks = pagedVersion >= 2;
         for (size_t i = 0; i < count; ++i) {
             PagedSession state;
+            state.bookmarks.setRangeLimit(settings_.resources.bookmarkRanges);
             if (!(in >> std::quoted(state.path) >> std::quoted(state.recovery) >> std::quoted(state.encoding) >>
-                  state.dual >> state.horizontal >> state.secondary) || state.path.empty() || state.path.size() > 32768 ||
+                  state.dual >> state.horizontal >> state.secondary) || (!names && state.path.empty()) || state.path.size() > 32768 ||
                 state.recovery.size() > 32768 || state.path.find('\0') != std::string::npos ||
                 state.recovery.find('\0') != std::string::npos ||
                 !TextEncoding::supported(state.encoding) || (!state.dual && state.secondary))
                 return false;
             if (charset && !(in >> state.originalCharset)) return false;
+            if (names && (!(in >> std::quoted(state.bufferName) >> state.tabRenamed) ||
+                (state.path.empty() ? !validDocumentName(state.bufferName,32768) :
+                    !state.bufferName.empty() || state.tabRenamed) ||
+                !bufferIdentities.insert(documentNameKey(state.path.empty() ? state.bufferName : state.path)).second))
+                return false;
             for (auto &view : state.views) {
                 if (!(in >> view.begin >> view.anchor >> view.caret >> view.firstLine >> view.xOffset >> view.hex) ||
                     view.begin > INT64_MAX || view.anchor > INT64_MAX || view.caret > INT64_MAX ||
@@ -366,7 +381,7 @@ bool App::readState(const std::string &path, bool confirm) {
             }
             if (hasBookmarks) {
                 size_t ranges = 0; uint64_t previous = 0;
-                if (!(in >> ranges) || ranges > LineBookmarks::MaxRanges) return false;
+                if (!(in >> ranges) || ranges > size_t(settings_.resources.bookmarkRanges)) return false;
                 for (size_t j = 0;j < ranges;++j) {
                     uint64_t first = 0,last = 0;
                     if (!(in >> first >> last) || first <= previous || last < first || last > INT64_MAX ||
@@ -375,6 +390,7 @@ bool App::readState(const std::string &path, bool confirm) {
                 }
             }
             if (details && !readPagedDetails(in,state,settings_.resources,shape)) return false;
+            if (state.path.empty() && (!snapshot || !state.modified)) return false;
             if (tabs) {
                 if (!(in >> state.tabIndex >> state.selected >> state.map >> state.syncScroll >> state.following) ||
                     state.tabIndex < -1 || (state.tabIndex >= 0 && size_t(state.tabIndex) >= saved.size()+count)) return false;
@@ -408,7 +424,7 @@ bool App::readState(const std::string &path, bool confirm) {
         }
     }
     std::vector<CustomLanguage> sessionLanguages;
-    const bool ordinaryDetails = magic == "NotepadSharpSession7" || magic == "NotepadSharpSession8";
+    const bool ordinaryDetails = sessionVersion >= 7;
     if (ordinaryDetails) {
         size_t count = 0;
         if (!(in >> feature >> count) || feature != "OrdinaryViews1" || count != saved.size() ||
@@ -486,9 +502,10 @@ bool App::readState(const std::string &path, bool confirm) {
             if (key == "notepadsharp.language.automatic") automatic = value == "1";
             if (key == "notepadsharp.udl.template") draft = value == "1";
         }
-        const auto *installed = customLanguageFor(customLanguages_,state.path,state.syntax.custom->name);
+        const auto identity = state.path.empty() ? state.bufferName : state.path;
+        const auto *installed = customLanguageFor(customLanguages_,identity,state.syntax.custom->name);
         if (!draft && !installed && (confirm || (customLanguageSources_.empty() && !customLanguageLoadFailed_))) continue;
-        auto current = syntaxForPath(state.path,-1,draft ? customLanguageTemplateKey :
+        auto current = syntaxForPath(identity,-1,draft ? customLanguageTemplateKey :
             automatic ? std::string() : installed ? installed->name : std::string());
         std::ostringstream oldRules,newRules;
         writeCustomLanguages(oldRules,{*state.syntax.custom},settings_.resources);
@@ -578,6 +595,9 @@ bool App::readState(const std::string &path, bool confirm) {
             auto *doc = active();
             send(SCI_SETREADONLY,0);
             doc->path = item.path;
+            if (item.path.empty() && !item.bufferName.empty()) doc->bufferName = item.bufferName;
+            else if (!item.path.empty()) doc->bufferName.clear();
+            doc->tabRenamed = item.tabRenamed;
             doc->encoding = item.encoding;
             doc->savedEncoding = item.encoding;
             doc->absentPlaceholder = item.restoreAbsent;
@@ -612,7 +632,7 @@ bool App::readState(const std::string &path, bool confirm) {
                 active()->diskChanged = true;
             active()->language = item.language;
             active()->customLanguage = item.customLanguage == customLanguageTemplateKey ||
-                customLanguageFor(customLanguages_,active()->path,item.customLanguage) ? item.customLanguage : std::string();
+                customLanguageFor(customLanguages_,documentIdentity(*active()),item.customLanguage) ? item.customLanguage : std::string();
             applyLexer(*active());
             applyView(active()->id);
             setUserReadOnly(active()->id,item.readOnly || globalReadOnly_);

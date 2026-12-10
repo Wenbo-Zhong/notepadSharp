@@ -10,6 +10,20 @@ inline void runDiskBookmarkTests(const fs::path &root) {
         set.next(1,true) == 1000000000,"interval split and wrap navigation");
     require(set.invert(1000000000) && set.contains(2) && set.contains(500000000) && !set.contains(1),
         "double inversion restores toggled set");
+    {
+        LineBookmarks limited(2);
+        require(limited.add(1,1) && limited.add(3,3) && !limited.add(5,5) && limited.ranges().size() == 2,
+            "bookmark budget rejects a new independent interval without dropping previous markers");
+        limited.setRangeLimit(3);
+        require(limited.add(5,5) && limited.invert(6) && limited.rangeLimit() == 3 &&
+            limited.ranges().size() == 3 && limited.contains(2) && limited.contains(6),
+            "raising the bookmark budget permits new intervals and survives inversion");
+        LineBookmarks many(100001);
+        for (uint64_t line = 1;line <= 200001;line += 2)
+            require(many.add(line,line),"raised budget permits more than 100000 independent bookmark intervals");
+        require(many.ranges().size() == 100001 && !many.add(200003,200003) && many.contains(200001),
+            "configured bookmark budget remains exact above the former fixed cap");
+    }
     DiskDocument::Progress progress; std::string error,bytes,copied;
     const auto path = root/"bookmarks.txt";
     const std::string longLine(140000,'x');

@@ -1,9 +1,10 @@
 #pragma once
 #include "App.h"
+#include "LanguageWindow.h"
 #include <wx/wx.h>
 #include <array>
 inline bool editFolderLimits(wxWindow *parent,FolderRequest &request) {
-    wxDialog dialog(parent,wxID_ANY,"目录搜索预算",wxDefaultPosition,wxDefaultSize,wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
+    LanguageDialog dialog(parent,wxID_ANY,"目录搜索预算",wxDefaultPosition,wxDefaultSize,wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
     auto *root = new wxBoxSizer(wxVERTICAL);
     root->Add(new wxStaticText(&dialog,wxID_ANY,"文件数量和输入大小填 0 表示不限制；达到预算时会显示原因，并停用不完整的替换预览。"),
         0,wxALL,12);
