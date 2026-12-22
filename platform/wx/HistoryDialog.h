@@ -7,6 +7,13 @@
 
 class HistoryDialog final : public LanguageDialog {
 public:
+    void ApplyInterfaceText(const EditorSettings &settings) override {
+        LanguageDialog::ApplyInterfaceText(settings);
+        for (size_t i=0;i<entries_.size();++i)
+            list_->SetItem(i,0,Translate(entries_[i].recovery ? "恢复" : "备份"));
+        if (entries_.empty())
+            preview_->ChangeValue(Translate("暂无历史版本。保存现有文件或自动恢复快照时会按设置保留版本。"));
+    }
     HistoryDialog(wxWindow *parent,App &app)
         : LanguageDialog(parent,wxID_ANY,"版本备份与恢复管理",wxDefaultPosition,wxSize(900,640),
                    wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),app_(app) {
@@ -44,13 +51,13 @@ public:
         restore_->Disable(); erase_->Disable();
         for (size_t i = 0; i < entries_.size(); ++i) {
             const auto &e = entries_[i];
-            list_->InsertItem(i,e.recovery ? "恢复" : "备份");
+            list_->InsertItem(i,Translate(e.recovery ? "恢复" : "备份"));
             const wxDateTime date(static_cast<time_t>(e.timestamp/1000));
             list_->SetItem(i,1,date.FormatISOCombined(' '));
             list_->SetItem(i,2,wxString::FromUTF8(e.source));
             list_->SetItem(i,3,wxString::FromUTF8(std::to_string(e.size)));
         }
-        if (entries_.empty()) preview_->SetValue("暂无历史版本。保存现有文件或自动恢复快照时会按设置保留版本。");
+        if (entries_.empty()) preview_->SetValue(Translate("暂无历史版本。保存现有文件或自动恢复快照时会按设置保留版本。"));
         else list_->SetItemState(0,wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);
     }
     wxListCtrl *list() const { return list_; }

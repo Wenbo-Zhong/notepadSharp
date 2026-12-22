@@ -194,7 +194,7 @@ bool readNppConfiguration(const std::string &path,EditorSettings &settings,std::
             }
             if (const auto id = nppMenuCommand(original)) {
                 std::string text = item.attribute("name").value();
-                if (id == CmdAbout) {
+                if (id == CmdAbout || id == CmdCheckUpdate) {
                     const auto brand = text.find("Notepad++");
                     if (brand != std::string::npos) text.replace(brand,9,"NotepadSharp");
                 }

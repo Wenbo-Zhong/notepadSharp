@@ -22,6 +22,7 @@ int nppCommandId(int64_t id) {
         {48006,CmdImportTheme},{1001,CmdPrintNow},
         {48018,CmdEditContextMenu},{47010,CmdCommandLineHelp},{47012,CmdDebugInfo},{47000,CmdAbout},
         {47001,CmdNppHome},{47002,CmdNppProject},{47003,CmdNppManual},{47004,CmdNppCommunity},
+        {47006,CmdCheckUpdate},{47009,CmdUpdateProxy},
         {43045,CmdFocusSearchResults},{42037,CmdColumnModeTip},
         {44104,CmdFocusProjectPanel1},{44105,CmdFocusProjectPanel2},{44106,CmdFocusProjectPanel3},
         {44107,CmdFocusSidebar},{44108,CmdFocusFunctionList},{44109,CmdFocusDocumentList},

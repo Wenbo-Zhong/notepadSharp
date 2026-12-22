@@ -19,6 +19,24 @@ class ComparisonDialog final : public LanguageDialog {
     wxStaticText *status_;
     std::function<bool(const std::string &,const std::string &,std::string &)> apply_;
     ResourceLimits limits_;
+    std::string comparisonError_;
+    void updateText() {
+        if (!comparisonError_.empty()) {
+            status_->SetLabel(Translate(wxString::FromUTF8(comparisonError_))); return;
+        }
+        const auto selection = list_->GetSelection();
+        for (size_t i=0;i<hunks_.size();++i) {
+            const auto &h = hunks_[i];
+            list_->SetString(i,FormatText("左 $LEFT$ 行 ↔ 右 $RIGHT$ 行 · $LEFT_BYTES$ / $RIGHT_BYTES$ 字节",
+                {{"$LEFT$",std::to_string(h.leftLine+1)},{"$RIGHT$",std::to_string(h.rightLine+1)},
+                 {"$LEFT_BYTES$",std::to_string(h.leftEnd-h.leftStart)},
+                 {"$RIGHT_BYTES$",std::to_string(h.rightEnd-h.rightStart)}}));
+        }
+        list_->SetSelection(selection);
+        auto text = FormatText("$COUNT$ 个差异块",{{"$COUNT$",std::to_string(hunks_.size())}});
+        if (leftText_ != left_.text || rightText_ != right_.text) text += Translate(" · 有未保存的合并");
+        status_->SetLabel(text);
+    }
     void alert(const std::string &s) { showInterfaceMessage(this,wxString::FromUTF8(s),"文件比较",wxOK|wxICON_ERROR); }
     static void fill(EditorBridge *editor,const std::string &text) {
         editor->send(SCI_SETREADONLY,0,0); editor->send(SCI_CLEARALL,0,0);
@@ -29,18 +47,16 @@ class ComparisonDialog final : public LanguageDialog {
     }
     void refresh() {
         fill(leftEditor_,leftText_); fill(rightEditor_,rightText_); list_->Clear();
-        std::string error;
-        if (!compareText(leftText_,rightText_,hunks_,error,limits_)) { status_->SetLabel(wxString::FromUTF8(error)); return; }
+        if (!compareText(leftText_,rightText_,hunks_,comparisonError_,limits_)) { updateText(); return; }
         for (const auto &h : hunks_) {
-            list_->Append(wxString::Format("左 %zu 行 ↔ 右 %zu 行 · %zu / %zu 字节",h.leftLine+1,h.rightLine+1,h.leftEnd-h.leftStart,h.rightEnd-h.rightStart));
+            list_->Append(wxEmptyString);
             auto mark = [](EditorBridge *e,size_t begin,size_t end) {
                 auto first = e->send(SCI_LINEFROMPOSITION,begin,0), last = e->send(SCI_LINEFROMPOSITION,end > begin ? end-1 : end,0);
                 for (auto line = first; line <= last; ++line) e->send(SCI_MARKERADD,line,3);
             };
             mark(leftEditor_,h.leftStart,h.leftEnd); mark(rightEditor_,h.rightStart,h.rightEnd);
         }
-        status_->SetLabel(wxString::Format("%zu 个差异块%s",hunks_.size(),
-            leftText_ != left_.text || rightText_ != right_.text ? " · 有未保存的合并" : ""));
+        updateText();
         if (!hunks_.empty()) { list_->SetSelection(0); select(0); }
     }
     void select(int i) {
@@ -50,6 +66,10 @@ class ComparisonDialog final : public LanguageDialog {
         leftEditor_->send(SCI_SCROLLCARET,0,0); rightEditor_->send(SCI_SCROLLCARET,0,0);
     }
 public:
+    void ApplyInterfaceText(const EditorSettings &settings) override {
+        LanguageDialog::ApplyInterfaceText(settings);
+        if (list_->GetCount() == hunks_.size()) updateText();
+    }
     ComparisonDialog(wxWindow *parent,CompareFile left,CompareFile right,
         std::function<bool(const std::string &,const std::string &,std::string &)> apply = {},const ResourceLimits &limits = {})
         : LanguageDialog(parent,wxID_ANY,"文件比较与合并",wxDefaultPosition,wxSize(1100,750),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),
@@ -69,6 +89,7 @@ public:
         documents->SetSizer(body); root->Add(documents,1,wxEXPAND);
         list_ = new wxListBox(this,wxID_ANY,wxDefaultPosition,FromDIP(wxSize(-1,125))); root->Add(list_,0,wxEXPAND|wxALL,FromDIP(6));
         status_ = new wxStaticText(this,wxID_ANY,{}); root->Add(status_,0,wxALL,FromDIP(6));
+        list_->SetName("comparison_hunks"); status_->SetName("comparison_status");
         auto *buttons = new wxBoxSizer(wxHORIZONTAL);
         for (const auto &name : {"上一个","下一个","选定块 左 → 右","选定块 右 → 左","保存左侧","保存右侧"}) {
             auto *b = new wxButton(this,wxID_ANY,wxString::FromUTF8(name)); buttons->Add(b,0,wxRIGHT,FromDIP(6));
@@ -124,6 +145,12 @@ class DirectoryComparisonFrame final : public LanguageFrame {
     wxStaticText *status_;
     wxCheckBox *different_;
     wxTimer timer_;
+    std::string statusSource_ = "正在后台扫描…";
+    std::map<std::string,std::string> statusValues_;
+    void setStatus(const std::string &source,const std::map<std::string,std::string> &values = {}) {
+        statusSource_ = source; statusValues_ = values;
+        status_->SetLabel(FormatText(source,values));
+    }
     void render() {
         list_->DeleteAllItems();
         if (preview_) {
@@ -139,10 +166,18 @@ class DirectoryComparisonFrame final : public LanguageFrame {
             const auto &item = entries_[i];
             if (different_->GetValue() && (item.status == "相同" || item.status == "目录")) continue;
             const auto row = list_->InsertItem(list_->GetItemCount(),wxString::FromUTF8(item.relative));
-            list_->SetItem(row,1,wxString::FromUTF8(item.status)); list_->SetItemData(row,i);
+            list_->SetItem(row,1,Translate(wxString::FromUTF8(item.status))); list_->SetItemData(row,i);
         }
     }
 public:
+    void ApplyInterfaceText(const EditorSettings &settings) override {
+        LanguageFrame::ApplyInterfaceText(settings);
+        setStatus(statusSource_,statusValues_);
+        if (!preview_) for (long row=0;row<list_->GetItemCount();++row) {
+            const auto i = static_cast<size_t>(list_->GetItemData(row));
+            if (i < entries_.size()) list_->SetItem(row,1,Translate(wxString::FromUTF8(entries_[i].status)));
+        }
+    }
     DirectoryComparisonFrame(wxWindow *parent,std::string left,std::string right,const ResourceLimits &limits = {},std::string stateDirectory = {})
         : LanguageFrame(parent,wxID_ANY,"目录比较",wxDefaultPosition,wxSize(1000,680)),limits_(limits),left_(std::move(left)),right_(std::move(right)),task_(std::make_unique<DirectoryComparison>(left_,right_)),
           stateDirectory_(std::move(stateDirectory)),timer_(this) {
@@ -221,11 +256,11 @@ public:
             CompareFile a,b; std::string error;
             if (!readCompareFile(leftPath,a,error,limits_) || !readCompareFile(rightPath,b,error,limits_))
                 showInterfaceMessage(this,wxString::FromUTF8(error),"目录比较",wxOK|wxICON_ERROR);
-            else { ComparisonDialog dialog(this,std::move(a),std::move(b),{},limits_); dialog.ShowModal(); status_->SetLabel("文件比较已关闭；此目录列表是扫描时的快照。"); }
+            else { ComparisonDialog dialog(this,std::move(a),std::move(b),{},limits_); dialog.ShowModal(); setStatus("文件比较已关闭；此目录列表是扫描时的快照。"); }
         });
         Bind(wxEVT_TIMER,[this](wxTimerEvent &) { poll(); });
         try { rollbackPath_ = directorySyncLastTransaction(syncStatePath(left_,right_)); }
-        catch (const std::exception &e) { status_->SetLabel(wxString::FromUTF8(e.what())); }
+        catch (const std::exception &e) { setStatus(e.what()); }
         timer_.Start(60); CentreOnParent();
     }
     ~DirectoryComparisonFrame() override { timer_.Stop(); }
@@ -255,7 +290,7 @@ public:
             sync_ = std::make_unique<DirectorySyncJob>(left_,right_,std::move(options));
             cancel_->Enable(); timer_.Start(60);
         } catch (const std::exception &e) {
-            status_->SetLabel(wxString::FromUTF8(e.what()));
+            setStatus(e.what());
         }
     }
     void applySync() {
@@ -268,7 +303,7 @@ public:
         }
         if (!selected.empty()) plan.files = std::move(selected);
         if (std::any_of(plan.files.begin(),plan.files.end(),[](const auto &item) { return item.choice == DirectorySyncChoice::Conflict; })) {
-            status_->SetLabel("选中项存在未解决冲突，请双击冲突行或使用上方按钮选择保留哪一侧。"); return;
+            setStatus("选中项存在未解决冲突，请双击冲突行或使用上方按钮选择保留哪一侧。"); return;
         }
         preparing_ = false; apply_->Disable(); cancel_->Enable();
         sync_ = std::make_unique<DirectorySyncJob>(std::move(plan)); timer_.Start(60);
@@ -276,27 +311,31 @@ public:
     void poll() {
         if (sync_) {
             if (!sync_->done()) {
-                status_->SetLabel(wxString::Format("%s · %zu 文件 · %llu 字节",preparing_ ? "正在生成同步预览" : "正在同步",
-                    sync_->progress.files.load(),static_cast<unsigned long long>(sync_->progress.bytes.load()))); return;
+                setStatus(preparing_ ? "正在生成同步预览 · $FILES$ 文件 · $BYTES$ 字节" :
+                    "正在同步 · $FILES$ 文件 · $BYTES$ 字节",
+                    {{"$FILES$",std::to_string(sync_->progress.files.load())},
+                     {"$BYTES$",std::to_string(sync_->progress.bytes.load())}}); return;
             }
             timer_.Stop(); cancel_->Disable();
             const auto result = sync_->result();
             if (preparing_ && result.error.empty()) {
                 syncPlan_ = sync_->plan(); preview_ = true; render(); apply_->Enable();
-                status_->SetLabel(wxString::Format("预览 %zu 项 · %s ↔ %s；双击解决冲突，可多选应用；空预览可建立基线。",
-                    syncPlan_.files.size(),wxString::FromUTF8(syncPlan_.sourceRoot),wxString::FromUTF8(syncPlan_.targetRoot)));
+                setStatus("预览 $COUNT$ 项 · $SOURCE$ ↔ $TARGET$；双击解决冲突，可多选应用；空预览可建立基线。",
+                    {{"$COUNT$",std::to_string(syncPlan_.files.size())},{"$SOURCE$",syncPlan_.sourceRoot},
+                     {"$TARGET$",syncPlan_.targetRoot}});
             } else {
                 preview_ = false; render();
                 if (!result.rollbackPath.empty()) rollbackPath_ = result.rollbackPath;
-                status_->SetLabel(wxString::FromUTF8(result.error.empty() ? (result.rolledBack ? "整次同步已回滚；请重新比较。" :
-                    "同步完成 "+std::to_string(result.completed.size())+" 项；可整次回滚。\n日志："+rollbackPath_) : result.error));
+                setStatus(result.error.empty() ? (result.rolledBack ? "整次同步已回滚；请重新比较。" :
+                    "同步完成 $COUNT$ 项；可整次回滚。\n日志：$LOG$") : result.error,
+                    {{"$COUNT$",std::to_string(result.completed.size())},{"$LOG$",rollbackPath_}});
             }
             sync_.reset(); return;
         }
-        if (!task_->done()) { status_->SetLabel(wxString::Format("正在比较 · %zu 个条目",task_->compared())); return; }
+        if (!task_->done()) { setStatus("正在比较 · $COUNT$ 个条目",{{"$COUNT$",std::to_string(task_->compared())}}); return; }
         if (comparisonComplete_) return;
         timer_.Stop(); cancel_->Disable(); std::string error; entries_ = task_->results(error); render();
         comparisonComplete_ = error.empty();
-        status_->SetLabel(error.empty() ? wxString::Format("比较完成 · %zu 个条目",entries_.size()) : wxString::FromUTF8(error));
+        setStatus(error.empty() ? "比较完成 · $COUNT$ 个条目" : error,{{"$COUNT$",std::to_string(entries_.size())}});
     }
 };

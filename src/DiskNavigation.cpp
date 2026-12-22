@@ -169,7 +169,7 @@ bool diskRectangleNavigationMessage(unsigned message) {
         message == SCI_HOMERECTEXTEND || message == SCI_VCHOMERECTEXTEND || message == SCI_LINEENDRECTEXTEND;
 }
 bool diskDelimiterSelection(const DiskDocument &document,uint64_t click,uint32_t left,uint32_t right,
-    bool entire,DelimiterSelection &result,DiskDocument::Progress &progress,std::string &error) {
+    bool entire,DelimiterSelection &result,DiskDocument::Progress &progress,std::string &error,uint64_t clickByte) {
     error.clear();
     try {
         if (progress.cancel) throw std::runtime_error("分隔符选择已取消。");
@@ -186,11 +186,18 @@ bool diskDelimiterSelection(const DiskDocument &document,uint64_t click,uint32_t
             progress.bytes += page.bytes.size();
             bytes = std::move(page.text);
         },[&] { return !progress.cancel.load(); });
-        auto selection = selectDelimitedText(text,position,left,right,entire);
-        if (selection.found &&
-            (!document.sourcePosition(selection.anchor,selection.anchor,progress,error) ||
-             !document.sourcePosition(selection.caret,selection.caret,progress,error)))
-            throw std::runtime_error(error);
+        auto selection = selectDelimitedText(text,position+clickByte,left,right,entire);
+        if (selection.found) {
+            auto endpoint = [&](uint64_t &p,uint64_t &byte) {
+                const auto utf8 = p;
+                uint64_t base = 0;
+                if (!document.sourcePosition(utf8,p,progress,error) ||
+                    !document.utf8Position(p,base,progress,error)) throw std::runtime_error(error);
+                byte = utf8-base;
+            };
+            endpoint(selection.anchor,selection.anchorByte);
+            endpoint(selection.caret,selection.caretByte);
+        }
         if (progress.cancel) throw std::runtime_error("分隔符选择已取消。");
         result = selection; return true;
     } catch (const std::exception &e) { error = e.what(); return false; }

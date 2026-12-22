@@ -59,10 +59,10 @@ private:
     std::function<void(const std::string &)> insert_;
 };
 
-class ClipboardHistoryPanel final : public wxPanel {
+class ClipboardHistoryPanel final : public LanguagePanel {
 public:
     ClipboardHistoryPanel(wxWindow *parent,std::function<void(const std::string &)> insert)
-        : wxPanel(parent),insert_(std::move(insert)) {
+        : LanguagePanel(parent),insert_(std::move(insert)) {
         auto *root = new wxBoxSizer(wxVERTICAL);
         tracking_ = new wxCheckBox(this,wxID_ANY,"记录系统剪贴板变化"); tracking_->SetValue(true);
         list_ = new wxListBox(this,wxID_ANY);

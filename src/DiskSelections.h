@@ -6,9 +6,10 @@
 struct DiskSelection {
     uint64_t anchor = 0,caret = 0;
     uint64_t anchorSpace = 0,caretSpace = 0;
+    uint64_t anchorByte = 0,caretByte = 0;
     uint64_t begin() const { return std::min(anchor,caret); }
     uint64_t end() const { return std::max(anchor,caret); }
-    bool empty() const { return anchor == caret && anchorSpace == caretSpace; }
+    bool empty() const { return anchor == caret && anchorByte == caretByte && anchorSpace == caretSpace; }
 };
 struct DiskSelections {
     std::vector<DiskSelection> ranges;
@@ -87,6 +88,8 @@ struct DiskClipboardPlan {
     bool rectangular = false;
     std::vector<DiskEditSpan> edits;
 };
+bool readDiskSelectionText(const DiskDocument &document,const DiskSelection &selection,uint64_t maximum,
+    std::string &text,DiskDocument::Progress &progress,std::string &error);
 // Stage deletion and undo data before the caller publishes the system clipboard.
 bool prepareDiskClipboard(const DiskDocument &document,const DiskSelections &selection,
     const DiskNavigationRequest &request,DiskClipboardPlan &result,const ResourceLimits &limits,

@@ -5,7 +5,9 @@
 #include "NppPreferences.h"
 #include "../platform/wx/HashDialog.h"
 #include "CommandTrustTests.h"
+#include "FileVariableTests.h"
 inline void runToolsTests(const std::filesystem::path &temp) {
+    runFileVariableTests();
     runCommandTrustTests(temp);
     namespace fs = std::filesystem;
     using Op = DocumentTools::Operation;
@@ -407,8 +409,8 @@ inline void runToolsTests(const std::filesystem::path &temp) {
             "print variables expand real file identity current page and stable print time");
         wxFrame parent(nullptr,wxID_ANY,"print parity");
         wxBitmap bitmap(794,1123,24); wxMemoryDC dc(bitmap);
-        const auto device = [&](wxPrintout &print) {
-            print.SetDC(&dc); print.SetPageSizePixels(794,1123); print.SetPageSizeMM(210,297);
+        const auto device = [&](wxPrintout &print,wxDC *target = nullptr) {
+            print.SetDC(target ? target : &dc); print.SetPageSizePixels(794,1123); print.SetPageSizeMM(210,297);
             print.SetPPIScreen(96,96); print.SetPPIPrinter(96,96); print.SetPaperRectPixels(wxRect(0,0,794,1123));
         };
         const std::string text = "before中\fafter😀\f\flast";
@@ -429,6 +431,43 @@ inline void runToolsTests(const std::filesystem::path &temp) {
             }
         require(above > 20 && below > 20,"rendered page contains visible custom header and footer pixels");
         dc.SelectObject(bitmap);
+        for (const auto &example : std::vector<std::pair<std::string,bool>>{{".profile",true},{"draft.a b",false}}) {
+            auto bands = tools.print; bands.header.left = "$(EXT_PART)"; bands.footer.left = "$(NAME_PART)";
+            bands.header.middle.clear(); bands.header.right.clear(); bands.footer.middle.clear(); bands.footer.right.clear();
+            auto special = context; special.file = example.first;
+            wxRect region; int top = 0,bottom = 0;
+            const auto render = [&](const PrintContext &value,bool reference) {
+                // Each page owns its drawing state and pixels; clearing a reused
+                // print DC must not carry clipping or old text into the comparison.
+                wxBitmap page(794,1123,24); wxMemoryDC drawing(page);
+                drawing.SetBackground(*wxWHITE_BRUSH); drawing.Clear();
+                TextPrintout print(&parent,"file variables","body\n","Courier",12,setup,nullptr,true,{},bands,value);
+                device(print,&drawing); print.OnPreparePrinting();
+                require(print.OnPrintPage(1),"render original special filename variables in actual page bands");
+                if (reference) require(print.bodyRect() == region,
+                    "blank variable reference keeps the same bands and separator lines");
+                else {
+                    region = print.bodyRect();
+                    top = drawing.LogicalToDeviceY(region.y); bottom = drawing.LogicalToDeviceY(region.GetBottom());
+                }
+                print.SetDC(nullptr); drawing.SelectObject(wxNullBitmap);
+                return page.ConvertToImage();
+            };
+            const auto pixels = render(special,false);
+            auto empty = special; empty.file.clear();
+            const auto blank = render(empty,true);
+            size_t header = 0,footer = 0;
+            for (int y = 0;y < pixels.GetHeight();++y) for (int x = 0;x < pixels.GetWidth();++x)
+                if (pixels.GetRed(x,y) != blank.GetRed(x,y) || pixels.GetGreen(x,y) != blank.GetGreen(x,y) ||
+                    pixels.GetBlue(x,y) != blank.GetBlue(x,y)) {
+                    if (y < top) ++header; if (y > bottom) ++footer;
+                }
+            const bool matched = example.second ? header > 20 && footer == 0 : header == 0 && footer > 20;
+            if (!matched) std::fprintf(stderr,"[file-variable-print] file=%s header=%zu footer=%zu top=%d bottom=%d\n",
+                example.first.c_str(),header,footer,top,bottom);
+            require(matched,
+                "dotfile prints only EXT_PART and spaced extension prints only NAME_PART");
+        }
         auto noBands = tools.print; noBands.header = {}; noBands.footer = {};
         TextPrintout blankBands(&parent,"print",text,"Courier",12,setup,nullptr,true,{},noBands,context);
         device(blankBands); blankBands.OnPreparePrinting();

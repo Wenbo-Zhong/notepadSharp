@@ -69,9 +69,11 @@ inline void runTabPaletteTests(const std::filesystem::path &root) {
         return button.id == wxAUI_BUTTON_PIN && !button.rect.IsEmpty() && (button.curState&wxAUI_BUTTON_STATE_CHECKED);
     }),"pinned horizontal tab draws checked pin at an actionable rectangle");
     page.active = true; art.DrawPageTab(dc,&window,page,wxRect(0,0,240,60));
-    require(pixel(5,1) == 0x4585e4,"active focused horizontal tab paints saturated top stripe");
+    require(pixel(window.FromDIP(12),page.rect.height-window.FromDIP(3)) == 0x4585e4,
+        "active focused horizontal tab retains saturated custom colour in its bottom indicator");
     state.focused = false; art.DrawPageTab(dc,&window,page,wxRect(0,0,240,60));
-    require(pixel(5,1) == 0xcbdbf3,"active other-view tab uses unsaturated top stripe");
+    require(pixel(window.FromDIP(12),page.rect.height-window.FromDIP(3)) == 0xcbdbf3,
+        "active other-view tab retains unsaturated custom colour in its bottom indicator");
     dc.SelectObject(wxNullBitmap);
 }
 
@@ -796,6 +798,7 @@ inline void runFileOperationParityTests(const std::filesystem::path &temp) {
             U(nativeDroppedFiles(encoded).front()) == selected.u8string(),
             "GTK file URI list decodes Unicode spaces and excludes unrelated URLs");
         std::string dropBytes = U(encoded); SCNotification n{}; n.nmhdr.code = SCN_URIDROPPED; n.text = dropBytes.c_str();
+        n.length = 1; // This field is not defined for URIDropped and must be ignored.
         view->notification(n); dropBytes.assign(dropBytes.size(),'x');
         wxTheApp->ProcessPendingEvents();
         require(frame.CurrentFilePath() == selected.u8string() && frame.docs_.size() == 2,

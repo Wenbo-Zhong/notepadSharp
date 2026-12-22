@@ -69,8 +69,7 @@ inline void runDialogLanguageTests(const std::filesystem::path &temp) {
             "original radio labels translate corresponding choice display strings");
         require(dialog.result().fileDetectionScope == 2 && dialog.result().completion.mode == 1 &&
             dialog.result().blockControlCharacterInput,"localization does not change setting identities");
-        wxNotebook *book = nullptr;
-        for (auto *child : dialog.GetChildren()) if (auto *tabs = dynamic_cast<wxNotebook *>(child)) book = tabs;
+        auto *book = dynamic_cast<wxBookCtrlBase *>(dialog.FindWindow("settings_navigation"));
         require(book && book->GetPageText(0) == "General translated" && book->GetPageText(4) == "Tabs translated" &&
             book->GetPageText(6) == "Completion translated" && book->GetPageText(8) == "Styles translated",
             "original preference subdialog titles translate actual pages");

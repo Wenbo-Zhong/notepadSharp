@@ -3,6 +3,12 @@
 #include "DelimiterSelection.h"
 #include "EditorTextCursor.h"
 #include "DiskNavigation.h"
+#include "UpdateWorkflow.h"
+#include "LanguagePrintPreview.h"
+#include "UpdateDialog.h"
+#include <wx/modalhook.h>
+#include "sha256.h"
+#include "AppleDesignTests.h"
 
 inline void checkDelimiterAlgorithm() {
     struct Cursor {
@@ -63,9 +69,286 @@ inline void checkDelimiterAlgorithm() {
 
 inline void runAdditionalParityTests(const std::filesystem::path &temp) {
     checkDelimiterAlgorithm();
+    runAppleDesignTests();
     namespace fs = std::filesystem;
     const auto root = temp/"additional-parity"; fs::create_directories(root);
     std::string error;
+    const auto wait = [](const auto &ready) {
+        const auto end = std::chrono::steady_clock::now()+std::chrono::seconds(30);
+        while (!ready() && std::chrono::steady_clock::now() < end) {
+            wxYieldIfNeeded(); wxTheApp->ProcessPendingEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        require(ready(),"four-gap asynchronous operation completes");
+    };
+    {
+        struct Hook final : wxModalDialogHook {
+            std::vector<int> choices;
+            size_t projectQuestions = 0;
+            int other = wxID_CANCEL;
+            int Enter(wxDialog *dialog) override {
+                if (dialog->GetTitle().StartsWith("PROJECT-CLOSE")) {
+                    const auto n = projectQuestions++;
+                    return n < choices.size() ? choices[n] : wxID_CANCEL;
+                }
+                return other;
+            }
+        } hook;
+        hook.Register();
+        const auto setup = [&](MainFrame &window,bool unnamed = false) {
+            window.Show();
+            auto preferences = window.app_.settings();
+            preferences.snapshotMode = false; preferences.backupMode = 0;
+            preferences.dialogTranslations["MessageBox/ProjectPanelChanged"].attributes =
+                {{"title","PROJECT-CLOSE $STR_REPLACE$"},{"message","Save project workspace?"}};
+            require(window.app_.setSettings(preferences),"configure real project close questions");
+            for (size_t i=0;i<3;++i) {
+                auto *panel = window.projectPanels_[i];
+                require(panel->model().addProject("saved-"+std::to_string(i),error),"create saved project");
+                if (!unnamed) require(panel->saveWorkspace((root/("workspace-"+std::to_string(i)+".xml")).u8string()),
+                    "save original project source");
+                require(panel->model().addProject("draft-"+std::to_string(i),error),"create project draft");
+                panel->updated(true);
+            }
+        };
+        wxWeakRef<MainFrame> window(new MainFrame((root/"project-close-cancel").u8string()));
+        setup(*window);
+        std::string cached;
+        require(readFileBounded(window->ProjectSettingsPath(0),65536,cached,error),"read persisted project draft");
+        hook.choices = {wxID_NO,wxID_CANCEL};
+        window->Close();
+        require(window && !window->preparingClose_ && window->projectPanels_[0]->dirty() &&
+            !window->discardProjectOnClose_[0] && hook.projectQuestions == 2,
+            "real exit asks each project and later Cancel preserves the first discarded draft");
+        std::string retained;
+        require(readFileBounded(window->ProjectSettingsPath(0),65536,retained,error) && cached == retained,
+            "project cancellation keeps private draft cache unchanged");
+        window->send(window->SelectedId(),SCI_APPENDTEXT,5,reinterpret_cast<intptr_t>("draft"));
+        hook.projectQuestions = 0; hook.choices = {wxID_NO,wxID_NO,wxID_NO};
+        window->Close();
+        wait([&] { return !window->preparingClose_; });
+        require(window && window->projectPanels_[0]->dirty() && !window->discardProjectOnClose_[0] &&
+            window->app_.activeText() == "draft","ordinary document cancellation retains all project No decisions");
+        window->send(window->SelectedId(),SCI_SETSAVEPOINT,0,0);
+        const auto paged = root/"project-close-paged.txt";
+        require(writeFileAtomic(paged.u8string(),"source\n",error),"write project close paged fixture");
+        auto *disk = window->OpenDiskEditor(paged.u8string(),false); require(disk,"open project close paged fixture");
+        wait([&] { return !disk->busy(); });
+        disk->views()->activeView()->send(SCI_APPENDTEXT,5,reinterpret_cast<intptr_t>("draft"));
+        hook.projectQuestions = 0; window->Close(); wait([&] { return !window->preparingClose_; });
+        require(window && disk->hasUnsavedChanges() && window->projectPanels_[0]->dirty() &&
+            !window->discardProjectOnClose_[0],"paged document cancellation retains all project drafts");
+        window->finishSessionReplacement({});
+        window->Destroy(); wait([&] { return !window; });
+        hook.projectQuestions = 0;
+        wxWeakRef<MainFrame> discard(new MainFrame((root/"project-close-discard").u8string()));
+        setup(*discard);
+        discard->Close(); wait([&] { return !discard; });
+        {
+            MainFrame reopened((root/"project-close-discard").u8string());
+            for (auto *panel : reopened.projectPanels_)
+                require(!panel->dirty() && panel->workspace().projects().size() == 1,
+                    "No at actual exit reopens the saved source without resurrecting cached draft");
+            require(reopened.projectPanels_[0]->model().addProject("new draft after No",error),
+                "edit the freshly reopened source after a previous No decision");
+            reopened.projectPanels_[0]->updated(true);
+        }
+        {
+            MainFrame recovered((root/"project-close-discard").u8string());
+            require(recovered.projectPanels_[0]->dirty() && recovered.projectPanels_[0]->workspace().projects().size() == 2,
+                "a later draft replaces the old No marker and remains recoverable before another normal exit");
+        }
+        hook.projectQuestions = 0;
+        wxWeakRef<MainFrame> unnamed(new MainFrame((root/"project-close-unnamed").u8string()));
+        setup(*unnamed,true); unnamed->Close(); wait([&] { return !unnamed; });
+        {
+            MainFrame reopened((root/"project-close-unnamed").u8string());
+            for (auto *panel : reopened.projectPanels_)
+                require(!panel->dirty() && panel->workspace().projects().empty(),
+                    "No at actual exit reopens an empty workspace for an unnamed project");
+        }
+        hook.projectQuestions = 0; hook.choices = {wxID_YES,wxID_YES,wxID_YES};
+        wxWeakRef<MainFrame> save(new MainFrame((root/"project-close-save").u8string()));
+        setup(*save); save->activeProjectPanel_ = 2;
+        save->Close(); wait([&] { return !save; });
+        {
+            MainFrame reopened((root/"project-close-save").u8string());
+            for (auto *panel : reopened.projectPanels_)
+                require(!panel->dirty() && panel->workspace().projects().size() == 2,
+                    "Yes saves the specified project panel independently of the active panel");
+        }
+        hook.projectQuestions = 0;
+        wxWeakRef<MainFrame> failed(new MainFrame((root/"project-close-save-fail").u8string()));
+        setup(*failed);
+        const auto blocked = fs::u8path(failed->projectPanels_[0]->source());
+        fs::remove(blocked); fs::create_directory(blocked);
+        failed->Close();
+        require(failed && failed->projectPanels_[0]->dirty() && !failed->preparingClose_,
+            "failed project save vetoes actual exit and retains unsaved project");
+        fs::remove(blocked);
+        failed->Destroy(); wait([&] { return !failed; });
+        hook.projectQuestions = 0; hook.choices = {wxID_NO,wxID_NO,wxID_NO}; hook.other = wxID_OK;
+        wxWeakRef<MainFrame> stateFailed(new MainFrame((root/"project-close-state-fail").u8string()));
+        setup(*stateFailed);
+        const auto protectedState = root/"protected-window.ini";
+        require(writeFileAtomic(protectedState.u8string(),"[window]\n",error),"write protected close settings");
+        fs::remove(fs::u8path(stateFailed->WindowSettingsPath()));
+        fs::create_symlink(protectedState,fs::u8path(stateFailed->WindowSettingsPath()));
+        stateFailed->Close(); wait([&] { return !stateFailed->preparingClose_; });
+        require(stateFailed && stateFailed->projectPanels_[0]->dirty() && !stateFailed->discardProjectOnClose_[0] &&
+            fs::exists(fs::u8path(stateFailed->ProjectSettingsPath(0))),
+            "failed atomic window settings publication vetoes exit and preserves discarded project cache");
+        stateFailed->Destroy(); wait([&] { return !stateFailed; });
+        hook.Unregister();
+    }
+    {
+        const std::string package = "verified package";
+        const auto digest = SHA256{}(package);
+        const auto xml = "<NotepadSharpUpdate version=\"1.2.0\"><Package platform=\""+UpdateClient::platform()+
+            "\" architecture=\""+UpdateClient::architecture()+"\" bytes=\""+std::to_string(package.size())+
+            "\" extension=\".zip\" sha256=\""+digest+"\" url=\"https://example.test/release.zip\"/></NotepadSharpUpdate>";
+        std::vector<std::string> proxies;
+        UpdateClient client([&](const auto &url,const auto &proxy,uint64_t,const auto &sink,auto &progress,auto &) {
+            proxies.push_back(proxy);
+            const auto &bytes = url.find("release.zip") != std::string::npos ? package : xml;
+            return !progress.cancel && sink(bytes.data(),bytes.size());
+        });
+        UpdateRelease release; DiskDocument::Progress progress;
+        require(client.check(UpdateClient::Manifest,"http://localhost:3128","1.0.0",release,progress,error) &&
+            release.available && release.version == "1.2.0","update checks use a numeric version and exact platform asset");
+        const auto target = root/"verified-update.zip";
+        require(client.download(release,"http://localhost:3128",target.u8string(),progress,error) &&
+            proxies == std::vector<std::string>{"http://localhost:3128","http://localhost:3128"},
+            "configured proxy is shared by manifest and streamed package downloads");
+        fs::remove(target);
+        release.sha256.assign(64,'0');
+        require(!client.download(release,"",target.u8string(),progress,error) && !fs::exists(target),
+            "checksum mismatch never publishes an installation package");
+        release.sha256 = digest; ++release.bytes;
+        require(!client.download(release,"",target.u8string(),progress,error) && !fs::exists(target),
+            "short package never publishes an installation package");
+        progress.cancel = true;
+        require(!client.download(release,"",target.u8string(),progress,error) && !fs::exists(target),
+            "cancelled package never publishes an installation package");
+        UpdateRelease unchanged; unchanged.version = "retained";
+        require(!UpdateClient::parse("<NotepadSharpUpdate version=\"1.2.0\"/>","1.0.0","macos","arm64",unchanged,error) &&
+            unchanged.version == "retained","missing platform package preserves the previous update result");
+        require(UpdateClient::parse("<NotepadSharpUpdate version=\"1.0.0\"/>","1.0.0","macos","arm64",unchanged,error) &&
+            !unchanged.available,"current release needs no package download");
+        require(!UpdateClient::validProxy("http://host\nHeader: injected") &&
+            !UpdateClient::validProxy("socks://host") && UpdateClient::validProxy(""),"proxy format rejects malformed input");
+        require(nppCommandId(47006) == CmdCheckUpdate && nppCommandId(47009) == CmdUpdateProxy,
+            "both original update menu commands map to implemented workflows");
+    }
+    {
+        MainFrame parent((root/"four-gap-language").u8string()); parent.Show();
+        const auto initial = parent.app_.settings();
+        const auto languageFile = root/"own-language.xml";
+        require(writeFileAtomic(languageFile.u8string(),R"XML(<NotepadPlus><Native-Langue name="English" RTL="yes" editZoneRTL="no">
+            <NotepadSharp><Text source="文件比较与合并" value="Compare and merge files"/>
+            <Text source="保存左侧" value="CUSTOM save left"/>
+            <Text source="同步模式" value="CUSTOM sync mode"/>
+            <Text source="复制信息" value="CUSTOM copy information"/></NotepadSharp>
+            <MiscStrings><notepadsharp-refresh value="CUSTOM refresh"/>
+            <notepadsharp-preview-title value="CUSTOM print preview"/></MiscStrings>
+            </Native-Langue></NotepadPlus>)XML",error),"write separate catalogue for own window text");
+        std::string markdown = "# Retained document\n";
+        MarkdownPreview preview(&parent,"document.md",[&](std::string &text,std::string &) {
+            text = markdown; return true;
+        },{}, {},initial);
+        preview.Show();
+        const auto before = preview.exportHtml();
+        ComparisonDialog comparison(&parent,{"left",{},"left text"},{"right",{},"right text"});
+        auto *hunks = dynamic_cast<wxListBox *>(comparison.FindWindow("comparison_hunks"));
+        auto *compareStatus = comparison.FindWindow("comparison_status");
+        require(hunks && compareStatus && hunks->GetSelection() == 0 &&
+            compareStatus->GetLabel() == "1 个差异块","actual comparison exposes its selected hunk and count");
+        auto *left = dynamic_cast<wxButton *>(comparison.FindWindowByLabel("保存左侧",&comparison));
+        require(left,"find own comparison save action");
+        auto *refresh = dynamic_cast<wxButton *>(preview.FindWindowByName("markdown_refresh",&preview));
+        auto *live = dynamic_cast<wxCheckBox *>(preview.FindWindowByName("markdown_live",&preview));
+        require(refresh && live,"find actual Markdown controls");
+        live->SetValue(false);
+        EditorSettings translated = initial; NppImportReport migration;
+        require(readNppConfiguration(languageFile.u8string(),translated,error,nullptr,&migration) &&
+            translated.dialogTranslations.count("NotepadSharp/Text/保存左侧"),"import self-owned text independently of original resources");
+        require(parent.app_.setSettings(translated),"publish interface language to actual existing windows");
+        require(preview.GetTitle() == "Markdown preview — document.md" && refresh->GetLabel() == "CUSTOM refresh" &&
+            preview.GetLayoutDirection() == wxLayout_RightToLeft && preview.exportHtml() == before && !live->GetValue() &&
+            comparison.GetTitle() == "Compare and merge files" && left->GetLabel() == "CUSTOM save left",
+            "live language change translates own title and buttons without modifying preview or comparison data");
+        require(compareStatus->GetLabel() == "Difference blocks: 1" &&
+            hunks->GetString(0).StartsWith("Left line 1") && hunks->GetSelection() == 0 &&
+            comparison.leftText() == "left text" && comparison.rightText() == "right text",
+            "dynamic hunk rows and counts translate without refreshing either editor or changing selection");
+        require(parent.app_.setSettings(initial) && refresh->GetLabel() == "刷新" && left->GetLabel() == "保存左侧" &&
+            preview.GetLayoutDirection() == wxLayout_LeftToRight && preview.exportHtml() == before,
+            "switching back restores original labels and direction without losing state");
+        struct ProxyHook final : wxModalDialogHook {
+            MainFrame &parent;
+            const EditorSettings &translated;
+            int count = 0;
+            ProxyHook(MainFrame &p,const EditorSettings &s) : parent(p),translated(s) {}
+            int Enter(wxDialog *dialog) override {
+                auto *proxy = dynamic_cast<UpdateProxyDialog *>(dialog);
+                require(proxy,"original update proxy menu opens its actual editable dialog");
+                auto *input = dynamic_cast<wxTextCtrl *>(proxy->FindWindowByName("update_proxy_url",proxy));
+                require(input,"proxy dialog exposes a native text input");
+                if (!count++) {
+                    input->SetValue("http://127.0.0.1:3128");
+                    require(parent.app_.setSettings(translated) && input->GetValue() == "http://127.0.0.1:3128",
+                        "proxy input survives a live interface language change");
+                    return wxID_OK;
+                }
+                require(input->GetValue() == "http://127.0.0.1:3128","proxy menu reopens its durably saved configuration");
+                input->SetValue("http://127.0.0.1:9999"); return wxID_CANCEL;
+            }
+        } proxyHook(parent,translated);
+        proxyHook.Register();
+        wxCommandEvent proxyCommand(wxEVT_MENU,CmdUpdateProxy);
+        parent.GetEventHandler()->ProcessEvent(proxyCommand);
+        parent.GetEventHandler()->ProcessEvent(proxyCommand);
+        proxyHook.Unregister();
+        wxFileConfig proxyConfig({}, {},wxString::FromUTF8(
+            (fs::u8path(parent.stateDirectory())/"updater.ini").u8string()),{},wxCONFIG_USE_LOCAL_FILE);
+        require(proxyConfig.Read("proxy","") == "http://127.0.0.1:3128" && proxyHook.count == 2,
+            "cancelled update proxy editing keeps the previously saved proxy");
+        require(parent.app_.setSettings(initial),"restore initial language before testing print preview");
+        struct Printout final : wxPrintout {
+            Printout() : wxPrintout("print probe") {}
+            bool OnPrintPage(int page) override { return page == 1; }
+            bool HasPage(int page) override { return page == 1; }
+            void GetPageInfo(int *minimum,int *maximum,int *from,int *to) override {
+                *minimum = *maximum = *from = *to = 1;
+            }
+        };
+        auto *print = new wxPrintPreview(new Printout,new Printout);
+        require(print->IsOk(),"create actual system print preview");
+        LanguagePrintPreview printFrame(print,&parent,initial,wxSize(900,700));
+        printFrame.InitializeWithModality(wxPreviewFrame_NonModal); printFrame.Show(); printFrame.Layout();
+        auto *bar = printFrame.GetControlBar();
+        auto *close = bar->FindWindow(wxID_PREVIEW_CLOSE);
+        require(close && close->GetLabel() == "关闭","print preview localizes its actual native Close button");
+        const auto zoom = bar->GetZoomControl();
+        require(print->RenderPage(1) && printFrame.GetStatusBar()->GetStatusText() == "第 1 页，共 1 页",
+            "actual native page rendering reports the page in the current application language");
+        const auto ltrX = close->GetPosition().x;
+        require(parent.app_.setSettings(translated),"publish language to actual system print preview");
+        require(printFrame.GetTitle() == "CUSTOM print preview" && printFrame.GetLayoutDirection() == wxLayout_RightToLeft &&
+            close->GetLabel() == "Close" && bar->GetZoomControl() == zoom && close->GetPosition().x != ltrX &&
+            printFrame.GetStatusBar()->GetStatusText() == "Page 1 of 1",
+            "print preview title, native control text and sizer geometry change together without changing zoom");
+        auto statusLanguage = translated;
+        statusLanguage.dialogTranslations["MiscStrings/notepadsharp-preview-status-pages"].attributes["value"] =
+            "CUSTOM $PAGES$ total / $PAGE$ current %s";
+        require(parent.app_.setSettings(statusLanguage) &&
+            printFrame.GetStatusBar()->GetStatusText() == "CUSTOM 1 total / 1 current %s" &&
+            bar->GetZoomControl() == zoom && print->GetCurrentPage() == 1,
+            "custom page status can reorder literal tokens while retaining native page and zoom state");
+        require(parent.app_.setSettings(initial) && close->GetLabel() == "关闭" && bar->GetZoomControl() == zoom &&
+            printFrame.GetStatusBar()->GetStatusText() == "第 1 页，共 1 页",
+            "print preview restores language while preserving native print state");
+    }
     const auto config = root/"config.xml";
     require(writeFileAtomic(config.u8string(),R"XML(<NotepadPlus><GUIConfigs>
         <GUIConfig name="titleBar" short="yes"/>
@@ -79,6 +362,53 @@ inline void runAdditionalParityTests(const std::filesystem::path &temp) {
     require(saveSettings(saved.u8string(),settings) && loadSettings(saved.u8string(),reopened) &&
         reopened.shortTitleBar && reopened.leftDelimiter == '[' && reopened.rightDelimiter == ']' &&
         reopened.delimiterEntireDocument,"title and delimiter preferences survive restart");
+    for (const auto &example : std::vector<std::pair<std::string,std::string>>{
+        {".profile",".profile"},{"draft.a b",""}}) {
+        MainFrame variables((root/("file-variable-state-"+example.first)).u8string(),false);
+        variables.Show(); variables.timer_.Stop(); variables.checkpoint_.Stop();
+        struct FailedVariableWindow {
+            MainFrame &frame; int exceptions = std::uncaught_exceptions();
+            ~FailedVariableWindow() { if (std::uncaught_exceptions() > exceptions) frame.closing_ = true; }
+        } failed{variables};
+        const auto name = example.second.empty() ? example.first : std::string();
+        const auto check = [&](const ToolContext &context) {
+            ExternalTool tool; tool.name = "Original file variables"; tool.commandLine =
+                "\"$(NPP_FULL_FILE_PATH)\" --external-tool-fixture \"$(FULL_CURRENT_PATH)\" "
+                "\"$(FILE_NAME)\" \"$(NAME_PART)\" \"$(EXT_PART)\" \"$(CURRENT_DIRECTORY)\"";
+            const auto full = context.file.empty() ? example.first : context.file;
+            const auto directory = context.file.empty() ? std::string() : fs::u8path(context.file).parent_path().u8string();
+            ToolInvocation invocation;
+            require(expandTool(tool,context,invocation,error) && invocation.argv ==
+                std::vector<std::string>{context.appPath,"--external-tool-fixture",full,example.first,name,example.second,directory},
+                "actual ordinary and paged contexts expand original special filename variables");
+            ToolSession child;
+            require(child.start(invocation,error),"launch real child with original special filename arguments");
+            const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(10);
+            while (!child.finished() && std::chrono::steady_clock::now() < deadline) {
+                wxYieldIfNeeded(); child.poll(); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            std::string expected;
+            for (const auto &argument : {full,example.first,name,example.second,directory})
+                expected += std::to_string(argument.size())+":"+argument+"\n";
+            require(child.finished() && child.exitCode() == 7 && child.output().find(expected) != std::string::npos,
+                "real child retains the exact special filename arguments including empty parts");
+        };
+        require(variables.app_.renameActiveTab(example.first),"rename actual unsaved tab to special filename");
+        check(variables.CurrentToolContext(error));
+        const auto directory = root/"file.variables"/"directory with spaces"; fs::create_directories(directory);
+        const auto file = directory/fs::u8path(example.first);
+        require(writeFileAtomic(file.u8string(),"source text\n",error),"write actual special filename fixture");
+        variables.app_.openPath(file.u8string()); check(variables.CurrentToolContext(error));
+        auto *disk = variables.OpenDiskEditor(file.u8string(),false);
+        require(disk,"open actual special filename through the paged editor");
+        const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(30);
+        while (disk->busy() && std::chrono::steady_clock::now() < deadline) {
+            wxYieldIfNeeded(); wxTheApp->ProcessPendingEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        require(!disk->busy(),"paged special filename fixture finishes loading");
+        check(variables.CurrentToolContext(error)); disk->detachSession(false);
+    }
     {
         TestHost host; host.configPath = (root/"named-state").u8string();
         App app(host); host.observer = &app; app.start(false);
@@ -448,6 +778,64 @@ inline void runAdditionalParityTests(const std::filesystem::path &temp) {
         settings.leftDelimiter = '('; settings.rightDelimiter = ')';
         require(frame.app_.setSettings(settings),"restore parentheses after high byte paged selection");
     }
+    for (const auto &encoding : {"UTF-16 LE","UTF-32 LE","Windows-1252"}) {
+        const std::string text = std::string(encoding) == "Windows-1252" ? "ébody€" : "ébody中";
+        settings.leftDelimiter = 0xc3;
+        settings.rightDelimiter = std::string(encoding) == "Windows-1252" ? 0xac : 0xad;
+        require(frame.app_.setSettings(settings),"enable internal UTF8 byte delimiters in encoded editor");
+        std::string bytes;
+        require(TextEncoding::encode(text,encoding,bytes,error),"encode internal UTF8 byte delimiter fixture");
+        const auto file = root/("delimiter-internal-"+std::string(encoding)+".txt");
+        require(writeFileAtomic(file.u8string(),bytes,error),"write internal UTF8 byte delimiter fixture");
+        auto *target = frame.OpenDiskEditor(file.u8string(),false); require(target,"open internal byte fixture");
+        awaitDisk(target);
+        if (std::string(encoding) == "Windows-1252") { target->reinterpretAs(encoding); awaitDisk(target); }
+        auto *view = target->views()->activeView();
+        view->send(SCI_SETSELECTION,0,0); view->send(SCI_ADDSELECTION,4,3); view->send(SCI_SETMAINSELECTION,0);
+        wxStyledTextEvent event(wxEVT_STC_DOUBLECLICK,view->GetId());
+        event.SetEventObject(view); event.SetModifiers(SCMOD_CTRL); event.SetPosition(4);
+        view->GetEventHandler()->ProcessEvent(event); awaitDisk(target);
+        const auto end = 8;
+        require(view->send(SCI_GETSELECTIONNANCHOR,0) == 1 && view->send(SCI_GETSELECTIONNCARET,0) == end &&
+            view->send(SCI_GETSELECTIONNANCHOR,1) == 3 && view->send(SCI_GETSELECTIONNCARET,1) == 4,
+            "actual encoded paged editor preserves internal UTF8 endpoints and the secondary range");
+        const auto global = target->globalSelections();
+        require(global.ranges[0].anchorByte == 1 && global.ranges[0].caretByte > 0,
+            "encoded internal offsets are retained in the shared global selection");
+        target->setDual(true); awaitDisk(target);
+        target->activatePane(true); awaitDisk(target);
+        target->activatePane(false); awaitDisk(target);
+        view = target->views()->activeView();
+        require(view->send(SCI_GETSELECTIONNANCHOR,0) == 1 && view->send(SCI_GETSELECTIONNCARET,0) == end,
+            "changing native editor panes preserves internal byte endpoints");
+        std::string copied; DiskDocument::Progress progress;
+        require(readDiskSelectionText(*target->document(),global.ranges[0],65536,copied,progress,error) &&
+            copied == text.substr(1,end-1),"encoded selection reads the same UTF8 bytes as the ordinary editor");
+        DiskNavigationRequest copyRequest; copyRequest.message = SCI_COPY;
+        auto mainOnly = global; mainOnly.ranges = {global.ranges[0]}; mainOnly.main = 0;
+        DiskClipboardPlan clipboard;
+        require(prepareDiskClipboard(*target->document(),mainOnly,copyRequest,clipboard,settings.resources,progress,error) &&
+            clipboard.publish && clipboard.text == copied,"streamed clipboard uses exact internal UTF8 selection endpoints");
+        TestHost archiveHost; App archiveApp(archiveHost); archiveHost.observer = &archiveApp; archiveApp.start();
+        auto state = target->sessionState(true);
+        state.archiveSource = target->document()->snapshot(error);
+        require(state.archiveSource != nullptr,"capture the real encoded document for a portable session");
+        archiveHost.paged = {state};
+        archiveHost.savePath = (root/("internal-endpoint-"+std::string(encoding)+".nss")).u8string();
+        archiveApp.onCommand(CmdSaveSession);
+        require(fs::exists(fs::u8path(archiveHost.savePath)) && archiveHost.lastAlert.empty() &&
+            archiveApp.loadSession(archiveHost.savePath,false) && archiveHost.restoredPaged.size() == 1,
+            "save and reload the real encoded selection in a portable session");
+        const auto &restored = archiveHost.restoredPaged[0].views[0].selections.ranges;
+        require(restored.size() == global.ranges.size() && restored[0].anchorByte == global.ranges[0].anchorByte &&
+            restored[0].caretByte == global.ranges[0].caretByte,"portable session preserves internal UTF8 endpoint bytes");
+        target->restoreSession(archiveHost.restoredPaged[0]); awaitDisk(target);
+        view = target->views()->activeView();
+        require(view->send(SCI_GETSELECTIONNANCHOR,0) == 1 && view->send(SCI_GETSELECTIONNCARET,0) == end,
+            "restoring the saved session republishes the exact native selection endpoints");
+    }
+    settings.leftDelimiter = '('; settings.rightDelimiter = ')';
+    require(frame.app_.setSettings(settings),"restore delimiter settings after encoded byte endpoint tests");
     for (const auto &encoding : {"UTF-8","UTF-16 LE","UTF-32 LE"}) {
         std::string bytes; DiskDocument::Progress progress;
         const std::string text = "("+std::string(80000,'a')+")";

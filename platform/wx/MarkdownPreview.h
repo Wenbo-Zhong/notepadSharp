@@ -3,6 +3,7 @@
 #include "AtomicFile.h"
 #include "MarkdownImages.h"
 #include "LanguageWindow.h"
+#include "DialogLanguage.h"
 #include <wx/wx.h>
 #include <wx/html/htmlwin.h>
 #include <wx/filedlg.h>
@@ -34,24 +35,38 @@ class MarkdownPreview final : public LanguageFrame {
     wxCheckBox *live_ = nullptr;
     std::function<ResourceLimits()> limitsProvider_;
     ResourceLimits renderedLimits_;
+    DialogLanguage language_;
+    EditorSettings languageSettings_;
+    wxString name_;
+    std::string statusText() const {
+        return nativeMiscString(languageSettings_,"notepadsharp-markdown-status",
+            "GFM · 表格 / 任务 / 脚注 / 公式 · 本地图片 · 远程图片可点击打开");
+    }
 public:
     MarkdownPreview(wxWindow *parent,const wxString &name,std::function<bool(std::string &,std::string &)> snapshot,
-                    std::string directory = {},std::function<ResourceLimits()> limits = {})
+                    std::string directory = {},std::function<ResourceLimits()> limits = {},const EditorSettings &settings = {})
         : LanguageFrame(parent,wxID_ANY,"Markdown 预览 — "+name,wxDefaultPosition,wxSize(800,650)),
-          snapshot_(std::move(snapshot)),directory_(std::move(directory)),timer_(this),limitsProvider_(std::move(limits)) {
+          snapshot_(std::move(snapshot)),directory_(std::move(directory)),timer_(this),limitsProvider_(std::move(limits)),name_(name) {
+        SetName("markdown_preview");
         auto *root = new wxBoxSizer(wxVERTICAL), *buttons = new wxBoxSizer(wxHORIZONTAL);
         auto *refresh = new wxButton(this,wxID_ANY,"刷新"), *save = new wxButton(this,wxID_ANY,"导出 HTML");
         live_ = new wxCheckBox(this,wxID_ANY,"自动刷新"); live_->SetValue(true);
+        refresh->SetName("markdown_refresh"); save->SetName("markdown_export"); live_->SetName("markdown_live");
+        language_.misc(refresh,"notepadsharp-refresh");
+        language_.misc(save,"notepadsharp-markdown-export");
+        language_.misc(live_,"notepadsharp-markdown-live");
         buttons->Add(refresh,0,wxRIGHT,FromDIP(8)); buttons->Add(save); buttons->Add(live_,0,wxLEFT|wxALIGN_CENTER_VERTICAL,FromDIP(12));
         root->Add(buttons,0,wxALL,FromDIP(8));
         html_ = new OfflineHtmlWindow(this,[this](const wxString &url) { return images_.allows(url); });
-        html_->SetStandardFonts(12); root->Add(html_,1,wxEXPAND);
+        html_->SetStandardFonts(15); html_->SetBorders(FromDIP(24));
+        root->Add(html_,1,wxEXPAND);
         status_ = new wxStaticText(this,wxID_ANY,"");
         root->Add(status_,0,wxALL,FromDIP(8)); SetSizer(root);
         refresh->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { reload(); });
         save->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
             if (rendered_.empty()) return;
-            wxFileDialog dialog(this,"导出预览",{},"preview.html","HTML|*.html",wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
+            wxFileDialog dialog(this,wxString::FromUTF8(nativeMiscString(languageSettings_,
+                "notepadsharp-markdown-export-title","导出预览")),{},"preview.html","HTML|*.html",wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
             if (dialog.ShowModal() != wxID_OK) return;
             const auto selected = dialog.GetPath(); const auto path = selected.ToUTF8(); std::string error;
             const auto output = "<!doctype html>" + images_.exportHtml(rendered_);
@@ -59,7 +74,18 @@ public:
                 status_->SetLabel(wxString::FromUTF8(error));
         });
         Bind(wxEVT_TIMER,[this](wxTimerEvent &) { if (live_->GetValue() && IsShown()) reload(false); });
-        timer_.Start(750); reload(); CentreOnParent();
+        Bind(InterfaceLanguageChanged,[this](wxCommandEvent &event) {
+            ConfigureLanguage(*static_cast<const EditorSettings *>(event.GetClientData())); event.Skip();
+        });
+        timer_.Start(750); reload(); ConfigureLanguage(settings); CentreOnParent();
+        if (settings.interfaceLanguage.empty() && settings.dialogTranslations.empty())
+            SetLayoutDirection(wxLayout_Default);
+    }
+    void ConfigureLanguage(const EditorSettings &settings) {
+        languageSettings_ = settings;
+        SetTitle(wxString::FromUTF8(nativeMiscString(settings,"notepadsharp-markdown-title","Markdown 预览"))+" — "+name_);
+        language_.apply(this,settings);
+        if (!rendered_.empty()) status_->SetLabel(wxString::FromUTF8(statusText()));
     }
     void reload(bool force = true) {
         std::string text,error,html;
@@ -78,7 +104,7 @@ public:
         rendered_ = std::move(html); source_ = std::move(text);
         renderedLimits_ = limits;
         html_->SetPage(wxString::FromUTF8(rendered_)); html_->Scroll(-1,scroll);
-        status_->SetLabel("GFM · 表格 / 任务 / 脚注 / 公式 · 本地图片 · 远程图片可点击打开");
+        status_->SetLabel(wxString::FromUTF8(statusText()));
     }
     OfflineHtmlWindow *window() const { return html_; }
     std::string exportHtml() const { return "<!doctype html>"+images_.exportHtml(rendered_); }

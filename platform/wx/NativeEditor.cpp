@@ -45,13 +45,19 @@ void NativeEditor::notification(const SCNotification &n) {
     default: return;
     }
     NativeEditorEvent event(type,GetId());
-    event.SetEventObject(this); event.SetPosition(n.position); event.SetKey(n.ch);
-    event.SetModificationType(n.modificationType); event.SetMargin(n.margin); event.SetMessage(n.message);
-    event.SetWParam(n.wParam); event.SetLParam(n.lParam); event.SetLength(n.length);
-    event.SetLinesAdded(n.linesAdded); event.SetUpdated(n.updated);
-    event.SetModifiers(n.modifiers);
+    event.SetEventObject(this);
+    const bool fileDrop = n.nmhdr.code == SCN_URIDROPPED;
+    // URIDropped defines only NUL-terminated text; its other fields are unset.
+    if (!fileDrop) {
+        event.SetPosition(n.position); event.SetKey(n.ch);
+        event.SetModificationType(n.modificationType); event.SetMargin(n.margin); event.SetMessage(n.message);
+        event.SetWParam(n.wParam); event.SetLParam(n.lParam); event.SetLength(n.length);
+        event.SetLinesAdded(n.linesAdded); event.SetUpdated(n.updated);
+        event.SetModifiers(n.modifiers);
+    }
     if (n.text) {
-        event.rawText.assign(n.text,n.length > 0 ? static_cast<size_t>(n.length) : std::strlen(n.text));
+        const auto length = fileDrop || n.length <= 0 ? std::strlen(n.text) : static_cast<size_t>(n.length);
+        event.rawText.assign(n.text,length);
         event.hasRawText = true;
         event.SetText(wxString::FromUTF8(event.rawText.data(),event.rawText.size()));
     }

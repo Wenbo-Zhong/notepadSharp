@@ -410,7 +410,7 @@ inline void runVisualWorkflowTests(const std::filesystem::path &temp) {
             SettingsDialog styleDialog(&frame,s,frame.shortcutCommands_,"语言样式");
             SettingsDialog shortcutDialog(&frame,s,frame.shortcutCommands_,"快捷键");
             const auto selectedPage = [](wxDialog &dialog) {
-                for (auto *child : dialog.GetChildren()) if (auto *book = dynamic_cast<wxNotebook *>(child))
+                for (auto *child : dialog.GetChildren()) if (auto *book = dynamic_cast<wxBookCtrlBase *>(child))
                     return book->GetPageText(book->GetSelection());
                 return wxString();
             };

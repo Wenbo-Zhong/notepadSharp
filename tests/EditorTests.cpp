@@ -2065,7 +2065,16 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
         }
         const auto group = [&](const char *name,const auto &run) {
             std::fprintf(stderr,"[editor-tests] %s\n",name);
+#ifdef __APPLE__
+            // This harness runs synchronously rather than through OnRun().
+            // Release native views between groups, as a Cocoa event loop does.
+            @autoreleasepool {
+#endif
             run(temp);
+#ifdef __APPLE__
+            wxTheApp->ProcessPendingEvents();
+            }
+#endif
         };
         group("search",runSearchTests);
         group("search-parity",runSearchParityTests);

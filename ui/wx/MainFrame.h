@@ -425,7 +425,9 @@ private:
     size_t ChooseWorkspaceProject();
     std::string ProjectSettingsPath(size_t panel) const;
     void PersistProjectPanel(size_t panel);
-    bool SaveProjectWorkspace(bool choosePath = false,bool copy = false);
+    bool SaveProjectWorkspace(bool choosePath = false,bool copy = false,size_t panel = SIZE_MAX);
+    bool PrepareProjectClose();
+    bool discardProjectOnClose_[3]{};
     bool ApproveProjectWorkspaceReplacement(bool creating);
     void ShowProjectPanel(size_t panel,bool show=true);
     void ShowWorkspace(bool show);
@@ -434,7 +436,8 @@ private:
     void SyncViewMenu(int doc);
     void UpdateViewMenu();
     void LoadWindowSettings();
-    void SaveWindowSettings();
+    bool SaveWindowSettings();
+    bool windowSettingsSavedOnClose_ = false;
     void CollectShortcuts();
     void PrepareShortcutCommands(const EditorSettings &settings);
     void InstallShortcuts();

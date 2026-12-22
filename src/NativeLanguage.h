@@ -1,5 +1,6 @@
 #pragma once
 #include "Settings.h"
+#include "InterfaceEnglish.h"
 
 inline const std::string *nativeLanguageAttribute(const EditorSettings &settings,
     const std::string &path,const std::string &name) {
@@ -10,7 +11,9 @@ inline const std::string *nativeLanguageAttribute(const EditorSettings &settings
 }
 inline std::string nativeMiscString(const EditorSettings &settings,const std::string &key,const std::string &fallback) {
     const auto *text = nativeLanguageAttribute(settings,"MiscStrings/"+key,"value");
-    return text ? *text : fallback; // An explicitly empty MiscStrings value is valid in the original.
+    if (text) return *text; // An explicitly empty MiscStrings value is valid in the original.
+    return key.compare(0,13,"notepadsharp-") == 0 &&
+        (settings.interfaceLanguage == "English" || settings.interfaceLanguage == "english") ? interfaceEnglish(fallback) : fallback;
 }
 inline std::string nativeCommandString(const EditorSettings &settings,int command,const std::string &fallback) {
     const auto found = settings.commandTranslations.find(command);

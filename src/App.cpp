@@ -685,6 +685,10 @@ void App::themeSyntaxEditor(const std::function<intptr_t(unsigned,uintptr_t,intp
             (!style.language.empty()) == specific) applyStyle(style);
     s(SCI_STYLESETFORE, STYLE_LINENUMBER, dark ? 0xA0A0A0 : 0x606060);
     s(SCI_STYLESETBACK, STYLE_LINENUMBER, dark ? 0x303030 : solar ? 0xD5EEE8 : 0xF3F3F3);
+    const int marginBackground = dark ? 0x303030 : solar ? 0xD5EEE8 : 0xF3F3F3;
+    s(SCI_SETMARGINBACKN,2,marginBackground);
+    s(SCI_SETFOLDMARGINCOLOUR,1,marginBackground);
+    s(SCI_SETFOLDMARGINHICOLOUR,1,marginBackground);
     s(SCI_SETCARETFORE, foreground);
     s(SCI_SETSELBACK, 1, dark ? 0x805840 : 0xD8C8B4);
     int selectionForeground = foreground;

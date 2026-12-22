@@ -642,7 +642,6 @@ public:
     ToolContext toolContext(const std::string &workspace,std::string &error) {
         ToolContext result; result.file = path(); result.bufferName = bufferName(); result.workspace = workspace;
         const auto selection = globalSelections();
-        const auto selected = selectionRange();
         const auto caret = selectionCaret();
         FolderSnapshot snapshot;
         if (!captureFolderSnapshot(snapshot,error)) return result;
@@ -661,7 +660,7 @@ public:
             if (!snapshot.disk->readText(start.byte,caret,ResourceLimits::mib(limits_.toolInputMiB),prefix,progress,error)) return result;
             toolContextText(line,prefix.size(),result,limits_);
         }
-        if (!result.selectionUnsupported && !snapshot.disk->readText(selected.begin,selected.end,
+        if (!result.selectionUnsupported && !readDiskSelectionText(*snapshot.disk,selection.ranges[selection.main],
             ResourceLimits::mib(limits_.toolInputMiB),result.selection,progress,error)) {
             result.selectionTooLarge = true; error.clear();
         }
@@ -1336,6 +1335,9 @@ public:
                     uint64_t begin = 0,end = 0;
                     if (!source->utf8Position(range.begin(),begin,progress_,error_) ||
                         !source->utf8Position(range.end(),end,progress_,error_)) return;
+                    if (range.anchor < range.caret || (range.anchor == range.caret && range.anchorByte <= range.caretByte)) {
+                        begin += range.anchorByte; end += range.caretByte;
+                    } else { begin += range.caretByte; end += range.anchorByte; }
                     TextStatistics part;
                     if (!textStatistics([source,begin](uint64_t p,size_t n,std::string &bytes,std::string &e) {
                         return source->read(begin+p,n,bytes,e);
@@ -1845,19 +1847,22 @@ private:
         if (n.nmhdr.code == SCN_DOUBLECLICK && n.modifiers == SCMOD_CTRL && application_ && !hex_ &&
                 !busy_ && !loadingPage_ && pageReady_) {
             const auto click = n.position < 0 ? selectionCaret() : rawPosition(n.position);
+            const auto clickByte = n.position < 0 || pageDirty() ? uint64_t(0) :
+                static_cast<uint64_t>(std::max<intptr_t>(0,n.position-localPosition(click)));
             const auto settings = application_->settings();
             auto selected = std::make_shared<DelimiterSelection>();
-            applyPage([this,click,settings,selected] {
+            applyPage([this,click,clickByte,settings,selected] {
                 const auto previous = globalSelections();
-                start([this,click,settings,selected] {
+                start([this,click,clickByte,settings,selected] {
                     diskDelimiterSelection(*document_,click,settings.leftDelimiter,settings.rightDelimiter,
-                        settings.delimiterEntireDocument,*selected,progress_,error_);
+                        settings.delimiterEntireDocument,*selected,progress_,error_,clickByte);
                 },[this,selected,previous] {
                     if (error_.empty() && !progress_.cancel && selected->found) {
                         auto next = previous;
                         auto &main = next.ranges[next.main];
                         main.anchor = selected->anchor; main.caret = selected->caret;
                         main.anchorSpace = main.caretSpace = 0;
+                        main.anchorByte = selected->anchorByte; main.caretByte = selected->caretByte;
                         publishSelections(std::move(next),false);
                     }
                 });

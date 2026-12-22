@@ -32,7 +32,7 @@ bool planDiskTextEdit(const DiskDocument &document,const DiskNavigationRequest &
 bool diskWordSelection(const DiskDocument &document,uint64_t caret,DiskDocument::Match &range,
     DiskDocument::Progress &progress,std::string &error,bool onlyWord = true,uint64_t maximum = 0);
 bool diskDelimiterSelection(const DiskDocument &document,uint64_t click,uint32_t left,uint32_t right,
-    bool entire,DelimiterSelection &result,DiskDocument::Progress &progress,std::string &error);
+    bool entire,DelimiterSelection &result,DiskDocument::Progress &progress,std::string &error,uint64_t clickByte = 0);
 bool diskFilenameAtCaret(const DiskDocument &document,uint64_t caret,uint64_t maximum,std::string &word,
     DiskDocument::Progress &progress,std::string &error);
 bool executeDiskNativeEdit(DiskDocument &document,const DiskNavigationRequest &request,

@@ -333,7 +333,7 @@ public:
     }
 };
 
-class ScriptPluginsDialog final : public wxDialog {
+class ScriptPluginsDialog final : public LanguageDialog {
     App &app_;
     std::vector<ScriptPlugin> plugins_;
     wxListBox *list_;
@@ -359,7 +359,7 @@ class ScriptPluginsDialog final : public wxDialog {
         plugins_ = std::move(next); refresh(index); return true;
     }
 public:
-    ScriptPluginsDialog(wxWindow *parent,App &app) : wxDialog(parent,wxID_ANY,"Lua 脚本插件",wxDefaultPosition,wxSize(950,700),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),app_(app),plugins_(app.scriptPlugins()) {
+    ScriptPluginsDialog(wxWindow *parent,App &app) : LanguageDialog(parent,wxID_ANY,"Lua 脚本插件",wxDefaultPosition,wxSize(950,700),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),app_(app),plugins_(app.scriptPlugins()) {
         auto *root = new wxBoxSizer(wxVERTICAL), *body = new wxBoxSizer(wxHORIZONTAL), *form = new wxBoxSizer(wxVERTICAL);
         root->Add(new wxStaticText(this,wxID_ANY,"API v1：editor.text / selection / replace / set_text / path / log；UTF-8 字节偏移从 0 开始。\n点击运行才执行；一次撤销；不提供文件、网络、进程、动态加载或 Lua 模式匹配接口。"),0,wxALL,FromDIP(8));
         list_ = new wxListBox(this,wxID_ANY,wxDefaultPosition,FromDIP(wxSize(170,-1))); body->Add(list_,0,wxEXPAND|wxALL,FromDIP(8));

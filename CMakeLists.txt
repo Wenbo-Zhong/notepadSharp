@@ -187,11 +187,13 @@ add_library(notepadsharp_core STATIC
     src/StartupOptions.cpp src/PathCompletion.cpp src/SearchHistory.cpp src/NppSearchHistory.cpp src/SearchHistoryPublication.cpp src/ConfigurationPublication.cpp src/Workspace.cpp src/LanguageDefaults.cpp src/Theme.cpp src/UdlXml.cpp src/UdlLibrary.cpp src/BoundedFile.cpp src/DirectorySync.cpp src/DiffLines.cpp
     src/DiskNativeSearch.cpp src/DiskSyntax.cpp src/DiskSelections.cpp src/DiskNativeBuffer.cpp ${SCINTILLA_DIR}/src/RESearch.cxx ${SCINTILLA_DIR}/src/CharClassify.cxx)
 find_package(Threads REQUIRED)
+find_package(CURL 7.85 REQUIRED)
+target_sources(notepadsharp_core PRIVATE src/UpdateWorkflow.cpp)
 target_compile_definitions(notepadsharp_core PUBLIC NOTEPADSHARP_VERSION="${PROJECT_VERSION}")
 target_include_directories(notepadsharp_core PUBLIC src ${SCINTILLA_DIR}/include PRIVATE ${SCINTILLA_DIR}/src ${LEXILLA_DIR}/lexlib third_party/picosha2
     ${CMAKE_BINARY_DIR}/generated third_party/cmark-gfm/src third_party/cmark-gfm/extensions
     ${CMAKE_BINARY_DIR}/third_party/cmark-gfm/src ${CMAKE_BINARY_DIR}/third_party/cmark-gfm/extensions)
-target_link_libraries(notepadsharp_core PUBLIC lexilla boost_regex icu_regex Threads::Threads
+target_link_libraries(notepadsharp_core PUBLIC lexilla boost_regex icu_regex Threads::Threads CURL::libcurl
     libcmark-gfm_static libcmark-gfm-extensions_static pugixml lua_runtime qjs document_hashes disk_change_history)
 if(MSVC)
     target_compile_options(notepadsharp_core PRIVATE /utf-8 /W4 /EHsc)
@@ -271,7 +273,8 @@ endif()
 add_library(notepadsharp_ui STATIC
     ui/wx/MainFrame.cpp ui/wx/FileWorkflow.cpp ui/wx/SearchDialog.cpp)
 if(APPLE)
-    target_sources(notepadsharp_ui PRIVATE platform/wx/NativeMessageDialog.mm)
+    target_sources(notepadsharp_ui PRIVATE platform/wx/NativeMessageDialog.mm platform/wx/AppleDesign.mm)
+    set_source_files_properties(platform/wx/AppleDesign.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 target_include_directories(notepadsharp_ui PUBLIC ui/wx platform/wx)
 target_link_libraries(notepadsharp_ui PUBLIC notepadsharp_core native_editor workflow_native)
@@ -318,6 +321,7 @@ if(NOT WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/icu/icudt78l.dat"
             "${NOTEPADSHARP_RESOURCE_DIR}/unicode/icudt78l.dat")
 endif()
+include(cmake/ReleasePackage.cmake)
 include(CTest)
 if(BUILD_TESTING)
     add_executable(disk_tests tests/DiskTests.cpp)
@@ -358,6 +362,9 @@ if(BUILD_TESTING)
     set_tests_properties(directory_sync_core PROPERTIES TIMEOUT 180)
     set_tests_properties(navigation_symbols_core PROPERTIES TIMEOUT 180)
     add_executable(editor_tests tests/EditorTests.cpp)
+    if(APPLE)
+        set_source_files_properties(tests/EditorTests.cpp PROPERTIES LANGUAGE OBJCXX)
+    endif()
     target_link_libraries(editor_tests PRIVATE notepadsharp_ui)
     if(APPLE)
         set_target_properties(editor_tests PROPERTIES MACOSX_BUNDLE TRUE

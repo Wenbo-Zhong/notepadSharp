@@ -155,6 +155,7 @@ enum Command : int {
     CmdFocusSidebar, CmdFocusFunctionList, CmdFocusDocumentList,
     CmdWorkspaceNew, CmdWorkspaceReload, CmdWorkspaceSaveAs, CmdWorkspaceSaveCopy,
     CmdProjectAddDirectory, CmdProjectModifyFilePath,
+    CmdCheckUpdate, CmdUpdateProxy,
     CmdOriginalEncodingBase = 3000,
     CmdOriginalWindowTabBase = 4000,
     CmdOriginalWindowTabLast = CmdOriginalWindowTabBase+39

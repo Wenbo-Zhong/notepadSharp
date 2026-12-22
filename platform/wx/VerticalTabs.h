@@ -2,6 +2,7 @@
 #include "Settings.h"
 #include "TabColours.h"
 #include "TabColourState.h"
+#include "AppleDesign.h"
 #include <wx/scrolwin.h>
 #include <wx/dcbuffer.h>
 #include <wx/aui/auibook.h>
@@ -25,6 +26,10 @@ class PreferenceTabArt final : public wxAuiFlatTabArt {
     EditorSettings settings_;
     std::function<bool(wxWindow *)> pinned_;
     std::function<TabColourState(wxWindow *)> colour_;
+    wxColour GetButtonColour(wxAuiButtonId,wxAuiPaneButtonState state) const override {
+        const auto palette = ApplePalette::current(&settings_);
+        return state == wxAUI_BUTTON_STATE_DISABLED ? palette.secondary : palette.text;
+    }
     void buttons(wxAuiNotebookPage &page) const {
         const bool visible = page.active || page.hover || settings_.tabInactiveButtons;
         for (auto &button : page.buttons) {
@@ -52,14 +57,22 @@ public:
         std::function<TabColourState(wxWindow *)> colour = {})
         : settings_(settings),pinned_(std::move(pinned)),colour_(std::move(colour)) {
         auto font = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
-        if (settings.tabReduced) font.SetPointSize(std::max(7,font.GetPointSize()-1));
-        SetNormalFont(font); SetSelectedFont(font); SetMeasuringFont(font);
-        SetActiveColour(tabWxColour(settings.theme == "Dark" ? 0xe0e0e0 : 0x000000));
+        font.SetPointSize(settings.tabReduced ? std::max(11,font.GetPointSize()-1) : std::max(13,font.GetPointSize()));
+        SetNormalFont(font); SetSelectedFont(font.Bold()); SetMeasuringFont(font.Bold());
+        UpdateColoursFromSystem();
+    }
+    void UpdateColoursFromSystem() override {
+        // FlatTabArt uses these as button foreground colours, not surfaces.
+        const auto palette = ApplePalette::current(&settings_);
+        SetColour(palette.secondary); SetActiveColour(palette.text);
+    }
+    void DrawBorder(wxDC &dc,wxWindow *,const wxRect &rect) override {
+        dc.SetPen(wxPen(ApplePalette::current(&settings_).separator));
+        dc.SetBrush(*wxTRANSPARENT_BRUSH); dc.DrawRectangle(rect);
     }
     void DrawBackground(wxDC &dc,wxWindow *,const wxRect &rect) override {
         dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.SetBrush(wxBrush(settings_.theme == "Dark" ? tabWxColour(0x303030) :
-            wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE)));
+        dc.SetBrush(wxBrush(ApplePalette::current(&settings_).surface));
         dc.DrawRectangle(rect);
     }
     wxAuiTabArt *Clone() override {
@@ -76,20 +89,26 @@ public:
         const auto size = GetPageTabSize(dc,window,page,&result);
         page.rect = wxRect(rect.GetPosition(),size);
         wxDCClipper clip(dc,rect);
-        const bool dark = settings_.theme == "Dark";
-        const int normal = TabColours::widget(settings_,"Inactive tabs",true,dark ? 0x303030 : 0xc0c0c0);
-        const auto face = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE);
-        const int active = dark ? 0x202020 : (face.Red()<<16)|(face.Green()<<8)|face.Blue();
+        const auto palette = ApplePalette::current(&settings_);
+        const bool dark = palette.dark;
+        const int normal = TabColours::widget(settings_,"Inactive tabs",true,dark ? 0x1e1e20 : 0xf5f5f7);
+        const int active = dark ? 0x303034 : 0xffffff;
         int background = page.active ? active : state.value >= 0 ?
             TabColours::resolve(state.value,settings_,false,page.hover) : normal;
-        dc.SetPen(*wxTRANSPARENT_PEN); dc.SetBrush(wxBrush(tabWxColour(background))); dc.DrawRectangle(page.rect);
+        dc.SetPen(*wxTRANSPARENT_PEN); dc.SetBrush(wxBrush(tabWxColour(background)));
+        auto shape = page.rect; shape.Deflate(window->FromDIP(2));
+        dc.DrawRoundedRectangle(shape,window->FromDIP(6));
         if (page.active) {
             const int indicator = state.value >= 0 ? TabColours::resolve(state.value,settings_,state.focused) :
                 TabColours::widget(settings_,state.focused ? "Active tab focused indicator" :
-                    "Active tab unfocused indicator",false,state.focused ? 0xfaaa3c : 0xffcab0);
+                    "Active tab unfocused indicator",false,state.focused ?
+                    (palette.accent.Red()<<16)|(palette.accent.Green()<<8)|palette.accent.Blue() :
+                    dark ? 0x727278 : 0x8e8e93);
             dc.SetBrush(wxBrush(tabWxColour(indicator)));
-            const int height = window->FromDIP(4);
-            dc.DrawRectangle(rect.x,(m_flags&wxAUI_NB_BOTTOM) ? rect.y+size.y-height : rect.y,size.x,height);
+            const int height = window->FromDIP(2);
+            dc.DrawRoundedRectangle(rect.x+window->FromDIP(8),
+                (m_flags&wxAUI_NB_BOTTOM) ? rect.y+window->FromDIP(2) : rect.y+size.y-height-window->FromDIP(2),
+                std::max(0,size.x-window->FromDIP(16)),height,1);
         }
         int left = rect.x+window->FromDIP(8),right = rect.x+size.x-window->FromDIP(8);
         if (page.bitmap.IsOk()) {
@@ -110,7 +129,7 @@ public:
         if (buttonWidth) right -= buttonWidth+window->FromDIP(3);
         dc.SetFont(page.active ? m_selectedFont : m_normalFont);
         dc.SetTextForeground(tabWxColour(TabColours::widget(settings_,page.active ? "Active tab text" : "Inactive tabs",
-            false,dark ? 0xe0e0e0 : page.active ? 0x000000 : 0x808080)));
+            false,dark ? page.active ? 0xf5f5f7 : 0xaeaeb2 : page.active ? 0x1d1d1f : 0x515154)));
         const auto text = wxControl::Ellipsize(page.caption,dc,wxELLIPSIZE_END,std::max(0,right-left));
         dc.DrawText(text,left,rect.y+(size.y-dc.GetTextExtent(text).y-1)/2);
         page.kind = original; return result;
@@ -118,7 +137,12 @@ public:
     wxSize GetPageTabSize(wxReadOnlyDC &dc,wxWindow *window,const wxAuiNotebookPage &page,int *extent = nullptr) override {
         auto copy = page;
         if (pinned_) copy.kind = pinned_(copy.window) ? wxAuiTabKind::Pinned : wxAuiTabKind::Normal;
-        buttons(copy); return wxAuiFlatTabArt::GetPageTabSize(dc,window,copy,extent);
+        buttons(copy);
+        auto size = wxAuiFlatTabArt::GetPageTabSize(dc,window,copy,extent);
+        size.x += window->FromDIP(8);
+        if (extent) *extent = size.x;
+        size.y = std::max(size.y,window->FromDIP(settings_.tabReduced ? 28 : 34));
+        return size;
     }
 };
 
@@ -187,29 +211,34 @@ class VerticalTabs final : public wxScrolledWindow {
     }
     void paint(wxPaintEvent &) {
         wxAutoBufferedPaintDC dc(this); PrepareDC(dc);
-        dc.SetBackground(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW))); dc.Clear();
+        const auto palette = ApplePalette::current(&settings_);
+        dc.SetBackground(wxBrush(palette.surface)); dc.Clear();
         dc.SetFont(GetFont());
         for (size_t n = 0;n < rows_.size();++n) {
             const auto &row = rows_[n]; const auto &rect = rectangles_[n];
             const bool active = row.id == active_;
-            dc.SetPen(wxPen(wxSystemSettings::GetColour(wxSYS_COLOUR_3DSHADOW)));
-            const bool dark = settings_.theme == "Dark";
-            const auto face = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE);
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            const bool dark = palette.dark;
             const int background = !active && row.colour >= 0 ?
                 TabColours::resolve(row.colour,settings_,false,row.id == hovered_) :
-                active ? dark ? 0x202020 : (face.Red()<<16)|(face.Green()<<8)|face.Blue() :
-                TabColours::widget(settings_,"Inactive tabs",true,dark ? 0x303030 : 0xc0c0c0);
+                active ? dark ? 0x303034 : 0xffffff :
+                TabColours::widget(settings_,"Inactive tabs",true,dark ? 0x1e1e20 : 0xf5f5f7);
             dc.SetBrush(wxBrush(tabWxColour(background)));
-            dc.DrawRectangle(rect);
+            auto shape = rect; shape.Deflate(FromDIP(2));
+            dc.DrawRoundedRectangle(shape,FromDIP(6));
+            dc.SetFont(active ? GetFont().Bold() : GetFont());
             dc.SetTextForeground(tabWxColour(TabColours::widget(settings_,active ? "Active tab text" : "Inactive tabs",
-                false,dark ? 0xe0e0e0 : active ? 0x000000 : 0x808080)));
+                false,dark ? 0xf5f5f7 : active ? 0x1d1d1f : 0x515154)));
             if (active) {
                 const int indicator = row.colour >= 0 ? TabColours::resolve(row.colour,settings_,focused_) :
                     TabColours::widget(settings_,focused_ ? "Active tab focused indicator" :
-                        "Active tab unfocused indicator",false,focused_ ? 0xfaaa3c : 0xffcab0);
+                        "Active tab unfocused indicator",false,focused_ ?
+                        (palette.accent.Red()<<16)|(palette.accent.Green()<<8)|palette.accent.Blue() :
+                        dark ? 0x727278 : 0x8e8e93);
                 dc.SetPen(*wxTRANSPARENT_PEN);
                 dc.SetBrush(wxBrush(tabWxColour(indicator)));
-                dc.DrawRectangle(rect.x,rect.y,FromDIP(4),rect.height);
+                dc.DrawRoundedRectangle(rect.x+FromDIP(2),rect.y+FromDIP(8),FromDIP(2),
+                    std::max(0,rect.height-FromDIP(16)),1);
             }
             const int available = std::max(0,rect.height-FromDIP(14+buttonSlots(row)*20));
             wxString label = row.label;
@@ -296,7 +325,7 @@ public:
     void update(std::vector<VerticalTabRow> rows,int active,const EditorSettings &settings,bool focused = true) {
         rows_ = std::move(rows); active_ = active; settings_ = settings; focused_ = focused;
         auto font = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
-        if (!settings.tabReduced) { font.SetWeight(wxFONTWEIGHT_BOLD); font.SetPointSize(font.GetPointSize()+2); }
+        font.SetPointSize(settings.tabReduced ? std::max(11,font.GetPointSize()-1) : std::max(13,font.GetPointSize()));
         SetFont(font); layoutTabs();
         for (size_t i = 0;i < rows_.size();++i) if (rows_[i].id == active_) {
             const auto rect = rowRect(i);

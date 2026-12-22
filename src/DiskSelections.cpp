@@ -295,6 +295,26 @@ bool editDiskSelections(DiskDocument &document,const DiskSelections &selection,c
     if (spans) for (const auto &edit : combined) spans->push_back({edit.range,edit.bytes.size()});
     result = std::move(next); return true;
 }
+bool readDiskSelectionText(const DiskDocument &document,const DiskSelection &selection,uint64_t maximum,
+    std::string &text,DiskDocument::Progress &progress,std::string &error) {
+    if (!selection.anchorByte && !selection.caretByte)
+        return document.readText(selection.begin(),selection.end(),maximum,text,progress,error);
+    uint64_t anchor = 0,caret = 0,length = 0,rawBegin = 0,rawEnd = 0,origin = 0;
+    if (!document.utf8Position(selection.anchor,anchor,progress,error) ||
+        !document.utf8Position(selection.caret,caret,progress,error) ||
+        !document.utf8Position(document.size(),length,progress,error)) return false;
+    anchor += selection.anchorByte; caret += selection.caretByte;
+    const auto begin = std::min(anchor,caret),end = std::max(anchor,caret);
+    if (end > length || end-begin > maximum) { error = "选区字节超出文档或资源限额。"; return false; }
+    if (!document.sourcePosition(begin,rawBegin,progress,error) ||
+        !document.sourcePosition(end+std::min<uint64_t>(4,length-end),rawEnd,progress,error) ||
+        !document.utf8Position(rawBegin,origin,progress,error)) return false;
+    std::string decoded;
+    if (!document.readText(rawBegin,rawEnd,maximum+8,decoded,progress,error)) return false;
+    if (begin < origin || end-origin > decoded.size()) { error = "无法恢复选区的 UTF-8 字节边界。"; return false; }
+    text = decoded.substr(begin-origin,end-begin); return true;
+}
+
 bool prepareDiskClipboard(const DiskDocument &document,const DiskSelections &selection,
     const DiskNavigationRequest &request,DiskClipboardPlan &result,const ResourceLimits &limits,
     DiskDocument::Progress &progress,std::string &error) {
@@ -307,6 +327,20 @@ bool prepareDiskClipboard(const DiskDocument &document,const DiskSelections &sel
     const bool line = message == SCI_LINECOPY || (message == SCI_LINECUT && !selection.rectangular());
     const bool allow = message == SCI_COPYALLOWLINE || message == SCI_CUTALLOWLINE;
     const bool cut = message == SCI_CUT || message == SCI_LINECUT || message == SCI_CUTALLOWLINE;
+    const bool byteEndpoints = std::any_of(selection.ranges.begin(),selection.ranges.end(),
+        [](const auto &r) { return r.anchorByte || r.caretByte; });
+    if (byteEndpoints && !line && !cut) {
+        DiskClipboardPlan next; next.selection = selection;
+        const auto budget = ResourceLimits::mib(limits.selectionTextMiB);
+        for (const auto &r : selection.ranges) {
+            std::string text;
+            if (!readDiskSelectionText(document,r,budget-next.text.size(),text,progress,error)) return false;
+            if (text.find('\0') != std::string::npos) { error = "复制包含 NUL，剪贴板保留。"; return false; }
+            next.text += text;
+        }
+        next.publish = !next.text.empty();
+        result = std::move(next); return true;
+    }
     if (!line && !allow && message != SCI_COPY && message != SCI_CUT && message != SCI_LINECUT) {
         error = "不支持的全文剪贴板命令。"; return false;
     }

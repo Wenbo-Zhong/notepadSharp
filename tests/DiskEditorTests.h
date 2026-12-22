@@ -51,7 +51,15 @@ inline void runDiskEditorTests(const std::filesystem::path &temp,bool navigation
     if (bookmarksOnly) { runDiskBookmarkEditorTests(root,&parent,await,click); return; }
     const auto group = [&](const char *name,const auto &run) {
         const auto start = std::chrono::steady_clock::now();
-        std::fprintf(stderr,"[disk-ui] %s start\n",name); run();
+        std::fprintf(stderr,"[disk-ui] %s start\n",name);
+#ifdef __APPLE__
+        @autoreleasepool {
+#endif
+        run();
+#ifdef __APPLE__
+        wxTheApp->ProcessPendingEvents();
+        }
+#endif
         std::fprintf(stderr,"[disk-ui] %s %.2fs\n",name,
             std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count());
     };

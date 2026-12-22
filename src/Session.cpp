@@ -27,11 +27,16 @@ namespace fs = std::filesystem;
 namespace {
 bool writePagedDetails(std::ostream &out,const PagedSession &state,const ResourceLimits &limits) {
     for (const auto &view : state.views) {
+        for (const auto &range : view.selections.ranges)
+            if (range.anchorByte > 3 || range.caretByte > 3) return false;
+        if (view.selections.rectangle.anchorByte > 3 || view.selections.rectangle.caretByte > 3) return false;
         out << view.selections.ranges.size() << ' ' << view.selections.main << ' ' << view.folds.size() << '\n';
         for (const auto &range : view.selections.ranges)
-            out << range.anchor << ' ' << range.caret << ' ' << range.anchorSpace << ' ' << range.caretSpace << '\n';
+            out << range.anchor << ' ' << range.caret << ' ' << range.anchorSpace << ' ' << range.caretSpace << ' '
+                << range.anchorByte << ' ' << range.caretByte << '\n';
         const auto &r = view.selections.rectangle;
-        out << view.selections.mode << ' ' << r.anchor << ' ' << r.caret << ' ' << r.anchorSpace << ' ' << r.caretSpace << '\n';
+        out << view.selections.mode << ' ' << r.anchor << ' ' << r.caret << ' ' << r.anchorSpace << ' ' << r.caretSpace << ' '
+            << r.anchorByte << ' ' << r.caretByte << '\n';
         out << view.virtualSpace << ' ' << view.multiPaste << ' ' << view.wrap << ' ' << view.zoom << ' ' << view.multipleTyping << '\n';
         for (const auto &fold : view.folds) out << fold.line << ' ' << fold.begin << ' ' << fold.end << '\n';
     }
@@ -44,7 +49,7 @@ bool writePagedDetails(std::ostream &out,const PagedSession &state,const Resourc
     for (const auto &property : syntax.properties) out << std::quoted(property.first) << ' ' << std::quoted(property.second) << '\n';
     return writeCustomLanguages(out,syntax.custom ? std::vector<CustomLanguage>{*syntax.custom} : std::vector<CustomLanguage>{},limits);
 }
-bool readPagedDetails(std::istream &in,PagedSession &state,const ResourceLimits &limits,bool shape) {
+bool readPagedDetails(std::istream &in,PagedSession &state,const ResourceLimits &limits,bool shape,bool byteEndpoints) {
     for (auto &view : state.views) {
         view.details = true;
         size_t selections = 0,folds = 0;
@@ -56,6 +61,8 @@ bool readPagedDetails(std::istream &in,PagedSession &state,const ResourceLimits 
             if (!(in >> range.anchor >> range.caret) || range.anchor > INT64_MAX || range.caret > INT64_MAX) return false;
             if (shape && (!(in >> range.anchorSpace >> range.caretSpace) ||
                 range.anchorSpace > INT32_MAX || range.caretSpace > INT32_MAX)) return false;
+            if (byteEndpoints && (!(in >> range.anchorByte >> range.caretByte) ||
+                range.anchorByte > 3 || range.caretByte > 3)) return false;
             view.selections.ranges.push_back(range);
         }
         if (shape) {
@@ -64,6 +71,7 @@ bool readPagedDetails(std::istream &in,PagedSession &state,const ResourceLimits 
                 view.selections.mode < 0 || view.selections.mode > SC_SEL_THIN || r.anchor > INT64_MAX ||
                 r.caret > INT64_MAX || r.anchorSpace > INT32_MAX || r.caretSpace > INT32_MAX ||
                 (view.hex && view.selections.mode != SC_SEL_STREAM)) return false;
+            if (byteEndpoints && (!(in >> r.anchorByte >> r.caretByte) || r.anchorByte > 3 || r.caretByte > 3)) return false;
             if (!(in >> view.virtualSpace >> view.multiPaste >> view.wrap >> view.zoom >> view.multipleTyping) ||
                 view.virtualSpace < 0 || view.virtualSpace > 7 || view.multiPaste < 0 || view.multiPaste > SC_MULTIPASTE_EACH ||
                 view.wrap < 0 || view.wrap > SC_WRAP_WHITESPACE || view.zoom < -10 || view.zoom > 100) return false;
@@ -189,7 +197,7 @@ bool App::writeState(const std::string &path, bool snapshot, bool portable) {
         }
     } else paged = host_.pagedSessions(snapshot);
     if (paged.size() > ResourceLimits::mib(settings_.resources.sessionMetadataMiB)/sizeof(PagedSession)) return false;
-    out << "PagedViews10 " << paged.size() << '\n';
+    out << "PagedViews11 " << paged.size() << '\n';
     for (const auto &state : paged) {
         out << std::quoted(state.path) << ' ' << std::quoted(snapshot && !portable ? state.recovery : std::string()) << ' '
             << std::quoted(state.encoding) << ' ' << state.dual << ' ' << state.horizontal << ' ' << state.secondary
@@ -352,9 +360,9 @@ bool App::readState(const std::string &path, bool confirm) {
     bool selectedPaged = false;
     if (in >> feature) {
         size_t count = 0;
-        if ((feature != "PagedViews1" && feature != "PagedViews2" && feature != "PagedViews3" && feature != "PagedViews4" && feature != "PagedViews5" && feature != "PagedViews6" && feature != "PagedViews7" && feature != "PagedViews8" && feature != "PagedViews9" && feature != "PagedViews10") || !(in >> count) ||
+        if ((feature != "PagedViews1" && feature != "PagedViews2" && feature != "PagedViews3" && feature != "PagedViews4" && feature != "PagedViews5" && feature != "PagedViews6" && feature != "PagedViews7" && feature != "PagedViews8" && feature != "PagedViews9" && feature != "PagedViews10" && feature != "PagedViews11") || !(in >> count) ||
             count > contents.size()/24 || count > (metadataBudget-saved.size()*sizeof(Saved))/sizeof(PagedSession)) return false;
-        const int pagedVersion = feature == "PagedViews10" ? 10 : feature.back()-'0';
+        const int pagedVersion = feature == "PagedViews11" ? 11 : feature == "PagedViews10" ? 10 : feature.back()-'0';
         const bool names = pagedVersion >= 10,charset = pagedVersion >= 9;
         const bool synchronization = pagedVersion >= 8,groups = pagedVersion >= 7;
         const bool metadata = pagedVersion >= 6,tabs = pagedVersion >= 5;
@@ -389,7 +397,7 @@ bool App::readState(const std::string &path, bool confirm) {
                     previous = last;
                 }
             }
-            if (details && !readPagedDetails(in,state,settings_.resources,shape)) return false;
+            if (details && !readPagedDetails(in,state,settings_.resources,shape,pagedVersion >= 11)) return false;
             if (state.path.empty() && (!snapshot || !state.modified)) return false;
             if (tabs) {
                 if (!(in >> state.tabIndex >> state.selected >> state.map >> state.syncScroll >> state.following) ||

@@ -12,6 +12,18 @@
 #include <set>
 #include <sstream>
 
+OriginalFileNameParts originalFileNameParts(const std::string &fileName) {
+    // PathFindExtensionW/PathCchFindExtension treat a leading dot as an extension
+    // and clear the candidate only on an ASCII space or Windows path separator.
+    size_t extension = std::string::npos;
+    for (size_t i = 0;i < fileName.size();++i) {
+        if (fileName[i] == '.') extension = i;
+        else if (fileName[i] == ' ' || fileName[i] == '\\') extension = std::string::npos;
+    }
+    if (extension == std::string::npos) return {fileName,{}};
+    return {fileName.substr(0,extension),fileName.substr(extension)};
+}
+
 namespace {
 bool validText(const std::string &text,size_t maximum,bool singleLine = false) {
     std::string bytes,error;
@@ -24,13 +36,14 @@ bool expand(const std::string &source,const ToolContext &context,std::string &re
     const auto path = std::filesystem::u8path(context.file),app = std::filesystem::u8path(context.appPath);
     const auto dir = context.file.empty() ? context.workspace : path.parent_path().u8string();
     const auto buffer = std::filesystem::u8path(context.file.empty() ? context.bufferName : context.file);
+    const auto parts = originalFileNameParts(buffer.filename().u8string());
     const std::map<std::string,std::string> values = {
         {"file",context.file},{"dir",dir},{"name",path.filename().u8string()},{"stem",path.stem().u8string()},
         {"workspace",context.workspace},{"selection",context.selection},
         {"line",std::to_string(context.line)},{"column",std::to_string(context.column)},
         {"FULL_CURRENT_PATH",buffer.u8string()},{"CURRENT_DIRECTORY",buffer.parent_path().u8string()},
-        {"FILE_NAME",buffer.filename().u8string()},{"NAME_PART",buffer.stem().u8string()},
-        {"EXT_PART",buffer.extension().u8string()},
+        {"FILE_NAME",buffer.filename().u8string()},{"NAME_PART",parts.name},
+        {"EXT_PART",parts.extension},
         {"CURRENT_WORD",context.selection.empty() ? context.word : context.selection},{"CURRENT_LINESTR",context.lineText},
         {"CURRENT_LINE",std::to_string(context.line ? context.line-1 : 0)},
         {"CURRENT_COLUMN",std::to_string(context.column ? context.column-1 : 0)},

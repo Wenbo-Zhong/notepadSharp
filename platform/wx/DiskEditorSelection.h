@@ -260,7 +260,10 @@ inline void DiskEditorFrame::renderSelection() {
             const auto &range = multiSelections_.ranges[i];
             if (range.end() < page_.begin || range.begin() > page_.end ||
                 (range.begin() != range.end() && (range.end() == page_.begin || range.begin() == page_.end))) continue;
-            const auto a = position(range.anchor),c = position(range.caret);
+            const auto a = position(range.anchor)+
+                (range.anchor >= page_.begin && range.anchor < page_.end ? range.anchorByte : 0);
+            const auto c = position(range.caret)+
+                (range.caret >= page_.begin && range.caret < page_.end ? range.caretByte : 0);
             if (i == multiSelections_.main) main = projected.ranges.size();
             projected.ranges.push_back({uint64_t(a),uint64_t(c),
                 range.anchor >= page_.begin && range.anchor <= page_.end ? range.anchorSpace : 0,
@@ -297,6 +300,13 @@ inline DiskSelections DiskEditorFrame::globalSelections() const {
     DiskSelections result;
     result = captureDiskSelections([&](unsigned m,uintptr_t w,intptr_t l) { return editor_->send(m,w,l); },
         [&](intptr_t p) { return rawPosition(p); });
+    if (!hex_ && !pageDirty()) for (size_t i=0;i<result.ranges.size();++i) {
+        auto &range = result.ranges[i];
+        range.anchorByte = static_cast<uint64_t>(std::max<intptr_t>(0,
+            editor_->send(SCI_GETSELECTIONNANCHOR,i)-localPosition(range.anchor)));
+        range.caretByte = static_cast<uint64_t>(std::max<intptr_t>(0,
+            editor_->send(SCI_GETSELECTIONNCARET,i)-localPosition(range.caret)));
+    }
     if (result.ranges.size() == 1 && !result.rectangular()) {
         result.ranges[0].anchor = selectionAnchor(); result.ranges[0].caret = selectionCaret();
     }

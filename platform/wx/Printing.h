@@ -10,6 +10,7 @@
 #include <wx/dcmemory.h>
 #include <wx/progdlg.h>
 #include <array>
+#include <filesystem>
 #include <wx/datetime.h>
 #include <wx/filename.h>
 #include <wx/intl.h>
@@ -24,11 +25,12 @@ struct PrintContext {
     wxDateTime time = wxDateTime::Now();
     wxString expand(const std::string &input,int page) const {
         const auto path = std::filesystem::u8path(file),app = std::filesystem::u8path(appPath);
+        const auto parts = originalFileNameParts(path.filename().u8string());
         const auto date = [](const wxString &s) { const auto b = s.ToUTF8(); return std::string(b.data(),b.length()); };
         const std::map<std::string,std::string> tokens = {
             {"FULL_CURRENT_PATH",file},{"CURRENT_DIRECTORY",path.parent_path().u8string()},
-            {"FILE_NAME",path.filename().u8string()},{"NAME_PART",path.stem().u8string()},
-            {"EXT_PART",path.extension().u8string()},{"CURRENT_WORD",selection.empty() ? word : selection},
+            {"FILE_NAME",path.filename().u8string()},{"NAME_PART",parts.name},
+            {"EXT_PART",parts.extension},{"CURRENT_WORD",selection.empty() ? word : selection},
             {"CURRENT_LINESTR",lineText},{"CURRENT_LINE",std::to_string(line)},{"CURRENT_COLUMN",std::to_string(column)},
             {"NPP_DIRECTORY",app.parent_path().u8string()},{"NPP_FULL_FILE_PATH",appPath},
             {"SHORT_DATE",date(time.FormatDate())},{"LONG_DATE",date(time.Format(wxLocale::GetOSInfo(wxLOCALE_LONG_DATE_FMT)))},

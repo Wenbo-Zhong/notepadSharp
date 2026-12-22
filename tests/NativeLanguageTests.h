@@ -195,8 +195,8 @@ inline void runNativeLanguageTests(const std::filesystem::path &temp) {
         SettingsDialog dialog(host.parent,settings,{{CmdDocumentMap,"Document map","Ctrl+Alt+M"}},"快捷键");
         auto *keys = dynamic_cast<wxListBox *>(dialog.FindWindowByName("shortcut_commands",&dialog));
         auto *assign = dialog.FindWindowByName("shortcut_apply",&dialog);
-        wxNotebook *book = nullptr;
-        for (auto *child : dialog.GetChildren()) if (auto *tabs = dynamic_cast<wxNotebook *>(child)) book = tabs;
+        wxBookCtrlBase *book = nullptr;
+        for (auto *child : dialog.GetChildren()) if (auto *tabs = dynamic_cast<wxBookCtrlBase *>(child)) book = tabs;
         require(keys && keys->GetString(0).StartsWith("Translated document map") && assign &&
             assign->GetLabel() == "Assign translated shortcut" && book && book->GetSelection() == 9 &&
             book->GetPageText(9) == "Translated shortcuts",

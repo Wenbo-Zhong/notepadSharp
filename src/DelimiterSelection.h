@@ -4,6 +4,8 @@
 struct DelimiterSelection {
     uint64_t anchor = 0,caret = 0;
     bool found = false;
+    // Bytes after the decoded UTF-8 position of the source character.
+    uint64_t anchorByte = 0,caretByte = 0;
 };
 
 // Cursor units have cp/begin/end in their source's coordinates. Chunk sizes

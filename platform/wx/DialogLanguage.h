@@ -10,10 +10,21 @@
 #include <wx/listctrl.h>
 #include <functional>
 
+inline const wxEventTypeTag<wxCommandEvent> InterfaceLanguageChanged(wxNewEventType());
+inline void refreshInterfaceLanguage(wxWindow *window,const EditorSettings &settings) {
+    wxCommandEvent event(InterfaceLanguageChanged);
+    event.SetClientData(const_cast<EditorSettings *>(&settings));
+    event.SetEventObject(window); event.StopPropagation();
+    window->GetEventHandler()->ProcessEvent(event);
+    if (auto *layout = dynamic_cast<LanguageLayout *>(window)) layout->ApplyInterfaceText(settings);
+    for (auto *child : window->GetChildren()) refreshInterfaceLanguage(child,settings);
+}
+
 // Bind resource identities to display properties, keeping data and event IDs intact.
 class DialogLanguage {
     std::vector<std::function<void(const EditorSettings &)>> bindings_;
     DialogFont font_;
+    mutable wxWindow *boundWindow_ = nullptr;
     static wxString W(const std::string &text) { return wxString::FromUTF8(text); }
     static std::string U(const wxString &text) { return std::string(text.utf8_string()); }
 public:
@@ -103,9 +114,17 @@ public:
         });
     }
     void apply(wxWindow *window,const EditorSettings &settings) const {
+        if (boundWindow_ != window) {
+            boundWindow_ = window;
+            window->Bind(InterfaceLanguageChanged,[this,window](wxCommandEvent &event) {
+                apply(window,*static_cast<const EditorSettings *>(event.GetClientData()));
+                event.Skip();
+            });
+        }
         font_.apply(window,settings);
         window->SetLayoutDirection(nativeInterfaceRightToLeft(settings) ? wxLayout_RightToLeft : wxLayout_LeftToRight);
         for (const auto &binding : bindings_) binding(settings);
+        if (auto *layout = dynamic_cast<LanguageLayout *>(window)) layout->ApplyInterfaceText(settings);
         std::function<void(wxWindow *)> layout = [&](wxWindow *control) {
             for (auto *child : control->GetChildren()) layout(child);
             control->Layout();

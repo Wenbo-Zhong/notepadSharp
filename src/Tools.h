@@ -19,6 +19,8 @@ struct ToolContext {
     bool wordTooLarge = false,lineTooLarge = false;
 };
 struct ToolInvocation { std::vector<std::string> argv; std::string directory; };
+struct OriginalFileNameParts { std::string name,extension; };
+OriginalFileNameParts originalFileNameParts(const std::string &fileName);
 struct PrintSettings {
     int paper = 3; // wxPAPER_A4; persisted as the wxWidgets paper identifier.
     bool landscape = false;

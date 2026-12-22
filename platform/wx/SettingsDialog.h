@@ -8,9 +8,9 @@
 #include "NppCommands.h"
 #include "NppMenus.h"
 #include "Toolbar.h"
+#include "SettingsBook.h"
 #include <wx/wx.h>
 #include <wx/accel.h>
-#include <wx/notebook.h>
 #include <wx/fontpicker.h>
 #include <wx/clrpicker.h>
 #include <wx/spinctrl.h>
@@ -29,9 +29,10 @@ class SettingsDialog final : public LanguageDialog {
 public:
     SettingsDialog(wxWindow *parent, const EditorSettings &settings, const std::vector<ShortcutCommand> &commands,
                    const wxString &initialPage = {})
-        : LanguageDialog(parent, wxID_ANY, "设置", wxDefaultPosition, wxSize(680, 620), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
+        : LanguageDialog(parent, wxID_ANY, "设置", wxDefaultPosition, wxSize(980, 720), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
           settings_(settings), commands_(commands) {
-        auto *notebook = new wxNotebook(this, wxID_ANY);
+        auto *notebook = new SettingsBook(this);
+        notebook->SetName("settings_navigation");
         auto *general = new wxScrolledWindow(notebook);
         general->SetScrollRate(0,16);
         auto *grid = new wxFlexGridSizer(2, 10, 12);
@@ -722,9 +723,12 @@ public:
         for (size_t n = 0;n < notebook->GetPageCount();++n)
             if (notebook->GetPageText(n) == initialPage) { notebook->SetSelection(n); break; }
         auto *root = new wxBoxSizer(wxVERTICAL);
-        root->Add(notebook,1,wxEXPAND | wxALL,8);
-        root->Add(CreateSeparatedButtonSizer(wxOK | wxCANCEL),0,wxEXPAND | wxALL,8);
-        SetSizer(root); SetMinSize(wxSize(620,580)); CentreOnParent();
+        auto *pages = new wxBoxSizer(wxHORIZONTAL);
+        pages->Add(notebook->createSidebar(this),0,wxEXPAND|wxRIGHT,FromDIP(20));
+        pages->Add(notebook,1,wxEXPAND);
+        root->Add(pages,1,wxEXPAND | wxALL,FromDIP(16));
+        root->Add(CreateSeparatedButtonSizer(wxOK | wxCANCEL),0,wxEXPAND | wxLEFT|wxRIGHT|wxBOTTOM,FromDIP(20));
+        SetSizer(root); SetMinSize(FromDIP(wxSize(760,580))); CentreOnParent();
         bindDialogLanguage(notebook);
         dialogLanguage_.apply(this,settings_);
         Bind(wxEVT_BUTTON,[this](wxCommandEvent &e) {
@@ -783,7 +787,7 @@ public:
 private:
     DialogLanguage dialogLanguage_;
     std::map<wxWindow *,wxStaticText *> labels_;
-    void bindDialogLanguage(wxNotebook *book) {
+    void bindDialogLanguage(wxBookCtrlBase *book) {
         dialogLanguage_.title(this,"Preference");
         for (const auto &entry : {std::pair<size_t,const char *>{0,"Preference/Global"},
             {1,"Preference/Scintillas2"},{2,"Preference/Highlighting"},{3,"Preference/Toolbar"},

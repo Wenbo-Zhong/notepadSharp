@@ -24,7 +24,13 @@ inline int showNativeMessage(wxWindow *parent,const NativeMessage &message,long 
 // inventing a translation key in the imported Notepad++ language catalogue.
 inline int showInterfaceMessage(wxWindow *parent,const wxString &body,const wxString &title,
         long style = wxOK|wxICON_INFORMATION) {
-    NativeMessageDialog dialog(parent,body,title,style);
+    const EditorSettings *settings = nullptr;
+    for (auto *p=parent;p && !settings;p=p->GetParent())
+        if (auto *layout = dynamic_cast<LanguageLayout *>(p)) settings = layout->InterfaceSettings();
+    const auto translated = [&](const wxString &value) {
+        return settings ? wxString::FromUTF8(interfaceText(*settings,std::string(value.utf8_string()))) : value;
+    };
+    NativeMessageDialog dialog(parent,translated(body),translated(title),style);
     dialog.SetLayoutDirection(interfaceLayoutDirection(parent));
     return dialog.ShowModal();
 }

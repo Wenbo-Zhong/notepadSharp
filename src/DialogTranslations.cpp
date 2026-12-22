@@ -107,7 +107,18 @@ bool importNativeLanguageTranslations(pugi::xml_node language,EditorSettings &se
         !readTranslationSection(language.child("MessageBox"),"MessageBox",result,count,used,budget,error) ||
         !readTranslationSection(language.child("MiscStrings"),"MiscStrings",result,count,used,budget,error) ||
         !readTranslationSection(language,"Panels",result,count,used,budget,error,
-            {"Menu","Dialog","MessageBox","MiscStrings"})) return false;
+            {"Menu","Dialog","MessageBox","MiscStrings","NotepadSharp"})) return false;
+    for (auto text : language.child("NotepadSharp").children("Text")) {
+        const std::string source = text.attribute("source").value();
+        if (source.empty() || !text.attribute("value") ||
+            !result.emplace("NotepadSharp/Text/"+source,DialogTranslation{}).second) {
+            error = "NotepadSharp 自有文字翻译无效或重复。"; return false;
+        }
+        result.at("NotepadSharp/Text/"+source).attributes["value"] = text.attribute("value").value();
+        used += source.size()+std::char_traits<char>::length(text.attribute("value").value())+sizeof(DialogTranslation);
+        ++count;
+        if (used > budget) { error = "NotepadSharp 自有文字翻译超过资源预算。"; return false; }
+    }
     auto &metadata = result["@NativeLanguage"];
     used += sizeof(metadata)+std::char_traits<char>::length("@NativeLanguage");
     for (const auto *name : {"RTL","editZoneRTL"}) if (auto attribute = language.attribute(name)) {

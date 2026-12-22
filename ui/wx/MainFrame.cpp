@@ -6,6 +6,8 @@
 #include <wx/notebook.h>
 #include <wx/aui/auibook.h>
 #include <wx/aui/auibar.h>
+#include <wx/aui/dockart.h>
+#include "DockArt.h"
 #include <wx/stc/stc.h>
 #include <wx/filename.h>
 #include <wx/dir.h>
@@ -17,6 +19,7 @@
 #include <wx/statline.h>
 #include <wx/artprov.h>
 #include <wx/fileconf.h>
+#include <wx/sstream.h>
 #include <wx/splitter.h>
 #include <wx/confbase.h>
 #include <wx/colordlg.h>
@@ -51,6 +54,8 @@
 #include "RunDialog.h"
 #include "MarkdownPreview.h"
 #include "Printing.h"
+#include "LanguagePrintPreview.h"
+#include "UpdateDialog.h"
 #include "PrintSettingsDialog.h"
 #include "HashDialog.h"
 #include "CharacterRangeDialog.h"
@@ -626,6 +631,12 @@ void MainFrame::ApplyPendingStartup() {
 
  MainFrame::MainFrame(std::string stateDirectory ,bool restoreSession ) : LanguageFrame(nullptr, wxID_ANY, "NotepadSharp", wxDefaultPosition, wxSize(1040, 720)),
         app_(*this), stateDirectory_(std::move(stateDirectory)) {
+        SetMinSize(FromDIP(wxSize(720,480)));
+        Bind(wxEVT_SYS_COLOUR_CHANGED,[this](wxSysColourChangedEvent &event) {
+            ApplyInterfaceText(app_.settings()); RebuildToolbar(app_.settings());
+            for (auto *child : GetChildren()) refreshInterfaceLanguage(child,app_.settings());
+            Layout(); Refresh(); event.Skip();
+        });
         CreateMenus();
         Bind(wxEVT_UPDATE_UI,[this](wxUpdateUIEvent &event) {
             event.Enable(!CurrentFilePath().empty());
@@ -675,7 +686,8 @@ void MainFrame::ApplyPendingStartup() {
         viewSplitter_->Initialize(tabContainers_[0]); viewSplitter_->SetSashGravity(0.5);
         viewSplitter_->SetMinimumPaneSize(FromDIP(120));
         SetDropTarget(new FileDrop(*this));
-        status_ = CreateStatusBar(1);
+        status_ = CreateStatusBar(1,wxSTB_ELLIPSIZE_END|wxSTB_SHOW_TIPS);
+        status_->SetMinHeight(FromDIP(28));
         workspace_ = new WorkspacePanel(this,
             [this](const std::string &path) { app_.openPath(path); },
             [this](int id) { SelectDocument(id); },
@@ -1093,9 +1105,11 @@ void MainFrame::settingsChanged(const EditorSettings &settings)  {
         RefreshRecentFiles();
         InstallShortcuts();
         ApplyInterfaceSettings(settings);
+        ApplyInterfaceText(settings);
         if (search_) search_->ConfigureLanguage(settings);
         if (incremental_) incremental_->ConfigureLanguage(settings);
         if (runDialog_) runDialog_->Configure(settings,false);
+        for (auto *child : GetChildren()) refreshInterfaceLanguage(child,settings);
         if (characterPanel_) characterPanel_->ConfigureLanguage(settings);
         if (customLanguages_) {
             customLanguages_->ConfigureLanguage(settings);
@@ -2363,6 +2377,10 @@ void MainFrame::RebuildToolbar(const EditorSettings &settings) {
         if (settings.toolbarStyle == 5) style |= wxAUI_TB_TEXT;
         toolbar_->SetWindowStyleFlag(style);
         toolbar_->SetArtProvider(new EditorToolbarArt(settings.theme));
+        toolbar_->SetMargins(FromDIP(10),FromDIP(6));
+        toolbar_->SetToolPacking(FromDIP(4));
+        toolbar_->SetToolBorderPadding(FromDIP(6));
+        toolbar_->GetArtProvider()->SetElementSize(wxAUI_TBART_SEPARATOR_SIZE,FromDIP(12));
         const int logical = settings.toolbarStyle == 2 || settings.toolbarStyle == 4 ? 32 : 16;
         const double scale = toolbar_->GetContentScaleFactor();
         const int pixels = std::max(1,int(std::lround(FromDIP(logical)*scale)));
@@ -2377,9 +2395,21 @@ void MainFrame::RebuildToolbar(const EditorSettings &settings) {
             const auto label = item ? item->GetItemLabelText() : W(button.customName);
             auto normal = settings.toolbarStyle == 5 ? wxNullBitmap : ToolbarImages::load(button,settings,false,pixels,scale,error);
             auto disabled = settings.toolbarStyle == 5 ? wxNullBitmap : ToolbarImages::load(button,settings,true,pixels,scale,error);
+            if (settings.toolbarStyle == 0 && settings.toolbarIconDirectory.empty()) {
+                const auto palette = ApplePalette::current(&settings);
+                auto symbol = appleToolbarSymbol(button.originalCommand,pixels,scale,false,palette.dark);
+                if (symbol.IsOk()) {
+                    normal = symbol;
+                    disabled = appleToolbarSymbol(button.originalCommand,pixels,scale,true,palette.dark);
+                }
+            }
             toolbar_->AddTool(command,label,normal,disabled,ToggleToolbarAction(command) ? wxITEM_CHECK : wxITEM_NORMAL,label,{},nullptr);
         }
         toolbar_->Realize();
+        projectManager_.SetArtProvider(new EditorDockArt(settings,*this));
+        for (auto *book : tabGroups_) if (book)
+            if (auto *manager = wxAuiManager::GetManager(book))
+                manager->SetArtProvider(new EditorDockArt(settings,*book));
         if (!error.empty()) wxLogWarning("%s",W(error));
     }
 
@@ -2923,7 +2953,7 @@ void MainFrame::PrintDocument(bool preview,bool prompt ) {
         if (preview) {
             auto *printPreview = new wxPrintPreview(makePrintout(),makePrintout(),&data);
             if (!printPreview->IsOk()) { delete printPreview; alert("无法创建打印预览，请检查打印机或页面设置。"); return; }
-            auto *frame = new wxPreviewFrame(printPreview,this,"打印预览",wxDefaultPosition,FromDIP(wxSize(900,700)));
+            auto *frame = new LanguagePrintPreview(printPreview,this,settings,FromDIP(wxSize(900,700)));
             frame->Initialize(); frame->CentreOnParent(); frame->Show();
         } else {
             std::unique_ptr<TextPrintout> printout(makePrintout());
@@ -2979,11 +3009,20 @@ std::string MainFrame::ProjectSettingsPath(size_t panel) const {
 void MainFrame::PersistProjectPanel(size_t panel) {
         if (!app_.canWriteState() || projectPanels_[panel]->corrupt()) return;
         std::string error;
-        if (!projectPanels_[panel]->workspace().save(ProjectSettingsPath(panel),error)) setStatus(error);
+        if (!projectPanels_[panel]->workspace().save(ProjectSettingsPath(panel),error)) { setStatus(error); return; }
+        wxFileConfig config({}, {},W(WindowSettingsPath()),{},wxCONFIG_USE_LOCAL_FILE);
+        config.DisableAutoSave();
+        config.Write(wxString::Format("projectSource%zu",panel),W(projectPanels_[panel]->source()));
+        config.Write(wxString::Format("projectDirty%zu",panel),projectPanels_[panel]->dirty());
+        config.Write(wxString::Format("projectSourceOnly%zu",panel),false);
+        wxStringOutputStream stream;
+        if (!config.Save(stream) || !writeFileAtomic(WindowSettingsPath(),U(stream.GetString()),error))
+            setStatus("项目缓存重开设置写入失败："+error);
     }
 
-bool MainFrame::SaveProjectWorkspace(bool choosePath,bool copy) {
-        auto *panel = ActiveProjectPanel();
+bool MainFrame::SaveProjectWorkspace(bool choosePath,bool copy,size_t index) {
+        if (index == SIZE_MAX) index = activeProjectPanel_;
+        auto *panel = projectPanels_[index];
         auto path = panel->source();
         if (choosePath || copy || path.empty()) {
             const auto extension = app_.settings().workspaceExtension;
@@ -3002,7 +3041,25 @@ bool MainFrame::SaveProjectWorkspace(bool choosePath,bool copy) {
                 "写入工作区文件时发生错误。\n工作区尚未保存。",0,&title),wxOK|wxICON_ERROR);
             return false;
         }
-        PersistProjectPanel(activeProjectPanel_);
+        PersistProjectPanel(index);
+        return true;
+    }
+
+bool MainFrame::PrepareProjectClose() {
+        std::fill(std::begin(discardProjectOnClose_),std::end(discardProjectOnClose_),false);
+        for (size_t i=0;i<3;++i) {
+            auto *panel = projectPanels_[i];
+            if (!panel->dirty()) continue;
+            const auto title = panel->source().empty() ? U(projectManager_.GetPane(panel).caption) :
+                std::filesystem::u8path(panel->source()).filename().u8string();
+            const auto answer = showNativeMessage(this,nativeMessage(app_.settings(),"ProjectPanelChanged",title,
+                "工作区已修改，是否保存？",0,&title),wxYES_NO|wxCANCEL|wxICON_QUESTION);
+            if (answer == wxID_NO) discardProjectOnClose_[i] = true;
+            else if (answer != wxID_YES || !SaveProjectWorkspace(false,false,i)) {
+                std::fill(std::begin(discardProjectOnClose_),std::end(discardProjectOnClose_),false);
+                return false;
+            }
+        }
         return true;
     }
 
@@ -3118,7 +3175,8 @@ void MainFrame::LoadWindowSettings() {
         for (size_t i=0;i<3;++i) {
             const auto source=U(config.Read(wxString::Format("projectSource%zu",i),""));
             const auto settings=ProjectSettingsPath(i);
-            if (std::filesystem::exists(std::filesystem::u8path(settings),ec)) {
+            if (!config.ReadBool(wxString::Format("projectSourceOnly%zu",i),false) &&
+                std::filesystem::exists(std::filesystem::u8path(settings),ec)) {
                 const auto key = wxString::Format("projectDirty%zu",i);
                 std::optional<bool> dirty;
                 if (config.HasEntry(key)) dirty = config.ReadBool(key,false);
@@ -3133,11 +3191,17 @@ void MainFrame::LoadWindowSettings() {
         ApplyViews(); Layout();
     }
 
-void MainFrame::SaveWindowSettings() {
-        if (!app_.canWriteState()) return;
+bool MainFrame::SaveWindowSettings() {
+        if (!app_.canWriteState()) {
+            if (std::any_of(std::begin(discardProjectOnClose_),std::end(discardProjectOnClose_),[](bool v) { return v; })) {
+                alert("无法写入项目重开设置，退出已取消；项目改动保留。"); return false;
+            }
+            return true;
+        }
         if (distractionFree_) toggleDistractionFree();
         if (postIt_) togglePostIt();
         wxFileConfig config({}, {}, W(WindowSettingsPath()), {}, wxCONFIG_USE_LOCAL_FILE);
+        config.DisableAutoSave();
         config.Write("dual",dualView_); config.Write("horizontal",dualHorizontal_);
         config.Write("map",documentMap_); config.Write("syncVertical",sync_.vertical);
         config.Write("syncHorizontal",sync_.horizontal); config.Write("syncZoom",sync_.zoom);
@@ -3147,12 +3211,23 @@ void MainFrame::SaveWindowSettings() {
         config.Write("projectLayout",projectManager_.SavePerspective());
         for (size_t i=0;i<3;++i) {
             config.Write(wxString::Format("projectSource%zu",i),W(projectPanels_[i]->source()));
-            config.Write(wxString::Format("projectDirty%zu",i),projectPanels_[i]->dirty());
+            config.Write(wxString::Format("projectDirty%zu",i),!discardProjectOnClose_[i] && projectPanels_[i]->dirty());
+            config.Write(wxString::Format("projectSourceOnly%zu",i),discardProjectOnClose_[i]);
             config.Write(wxString::Format("projectShown%zu",i),projectManager_.GetPane(projectPanels_[i]).IsShown());
-            PersistProjectPanel(i);
+            if (!discardProjectOnClose_[i]) PersistProjectPanel(i);
         }
-        if (!config.Flush()) setStatus("窗口设置写入失败。");
+        wxStringOutputStream stream; std::string error;
+        if (!config.Save(stream) || !writeFileAtomic(WindowSettingsPath(),U(stream.GetString()),error)) {
+            alert("窗口设置写入失败，退出已取消；项目改动保留。\n"+error);
+            return false;
+        }
+        for (size_t i=0;i<3;++i) if (discardProjectOnClose_[i]) {
+            std::error_code ec;
+            if (projectPanels_[i]->source() != ProjectSettingsPath(i))
+                std::filesystem::remove(std::filesystem::u8path(ProjectSettingsPath(i)),ec);
+        }
         PersistWorkspace();
+        return true;
     }
 
 void MainFrame::CollectShortcuts() {
@@ -4124,6 +4199,46 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
         }
         App::MacroCaptureGuard macroCapture(app_,app_.recordApplicationCommand(static_cast<Command>(command)));
         switch (command) {
+        case CmdCheckUpdate: case CmdUpdateProxy: {
+            const auto settingsPath = (std::filesystem::u8path(stateDirectory())/"updater.ini").u8string();
+            wxFileConfig config({}, {},W(settingsPath),{},wxCONFIG_USE_LOCAL_FILE);
+            config.DisableAutoSave();
+            const auto proxy = U(config.Read("proxy",""));
+            if (command == CmdUpdateProxy) {
+                UpdateProxyDialog dialog(this,proxy,app_.settings());
+                if (dialog.ShowModal() == wxID_OK) {
+                    if (!app_.canWriteState()) { alert("当前配置目录不可写，代理设置未保存。"); return; }
+                    config.Write("proxy",W(dialog.value()));
+                    wxStringOutputStream stream; std::string failure;
+                    if (!config.Save(stream) || !writeFileAtomic(settingsPath,U(stream.GetString()),failure))
+                        alert("更新代理设置写入失败。\n"+failure);
+                }
+                return;
+            }
+            UpdateClient client; UpdateRelease release; std::string error;
+            if (!sessionIO("检查 NotepadSharp 更新",[&](DiskDocument::Progress &progress,std::string &failure) {
+                return client.check(UpdateClient::Manifest,proxy,NOTEPADSHARP_VERSION,release,progress,failure);
+            },error)) {
+                if (!error.empty()) alert(error);
+                return;
+            }
+            if (!release.available) {
+                showInterfaceMessage(this,"当前已是最新发布版本。","NotepadSharp 更新"); return;
+            }
+            if (showInterfaceMessage(this,W("发现新版本 "+release.version+"。下载并打开安装包？"),
+                "NotepadSharp 更新",wxYES_NO|wxICON_QUESTION) != wxID_YES) return;
+            const auto target = std::filesystem::u8path(stateDirectory())/"updates"/
+                ("NotepadSharp-"+release.version+release.extension);
+            std::error_code ec; std::filesystem::create_directories(target.parent_path(),ec);
+            if (ec) { alert("无法创建更新下载目录："+ec.message()); return; }
+            if (!sessionIO("下载 NotepadSharp 更新",[&](DiskDocument::Progress &progress,std::string &failure) {
+                return client.download(release,proxy,target.u8string(),progress,failure);
+            },error)) { if (!error.empty()) alert(error); return; }
+            if (!FileLaunch(false,target.u8string(),error)) alert(error);
+            else showInterfaceMessage(this,W("安装包已校验并打开：\n"+target.u8string()+
+                "\n保存文档后退出当前程序，再按安装包提示安装新版本。"),"NotepadSharp 更新");
+            return;
+        }
         case CmdValidateCommands: {
             std::string error; if (!ApproveCommands(error) && !error.empty()) alert(error); return;
         }
@@ -4479,7 +4594,7 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             }
             (new MarkdownPreview(this,W(name),[this,id](std::string &text,std::string &error) {
                 return SnapshotDocument(id,text,error,ResourceLimits::mib(app_.settings().resources.markdownInputMiB));
-            },directory,[this] { return app_.settings().resources; }))->Show();
+            },directory,[this] { return app_.settings().resources; },app_.settings()))->Show();
             return;
         }
         case CmdHistory: {
@@ -4878,10 +4993,13 @@ void MainFrame::OnClose(wxCloseEvent &event) {
             event.Veto();
             if (preparingClose_) return;
             preparingClose_ = true; closeSelection_ = SelectedPage();
+            if (!PrepareProjectClose()) { CancelDiskClose(); return; }
             PrepareDiskClose();
             return;
         }
-        SaveWindowSettings();
+        if (!windowSettingsSavedOnClose_ && !SaveWindowSettings() && event.CanVeto()) {
+            closing_ = false; CancelDiskClose(); event.Veto(); return;
+        }
         app_.cancelBackground(); app_.waitBackground();
         closing_=true; timer_.Stop(); checkpoint_.Stop(); navigationTimer_.Stop(); backgroundTimer_.Stop(); event.Skip();
     }
@@ -4898,6 +5016,8 @@ void MainFrame::PrepareDiskClose() {
             return;
         }
         if (!app_.onCloseRequested()) { CancelDiskClose(); return; }
+        if (!SaveWindowSettings()) { CancelDiskClose(); return; }
+        windowSettingsSavedOnClose_ = true;
         for (const auto &[id,frame] : diskDocs_)
             frame->finishShutdown();
         closing_ = true; preparingClose_ = false; Close();
@@ -4907,6 +5027,7 @@ void MainFrame::CancelDiskClose() {
         for (const auto &[id,frame] : diskDocs_)
             frame->cancelShutdown();
         preparedDiskClose_.clear(); preparingClose_ = false;
+        std::fill(std::begin(discardProjectOnClose_),std::end(discardProjectOnClose_),false);
     }
 
 
