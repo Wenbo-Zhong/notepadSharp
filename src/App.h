@@ -158,7 +158,8 @@ enum Command : int {
     CmdCheckUpdate, CmdUpdateProxy,
     CmdOriginalEncodingBase = 3000,
     CmdOriginalWindowTabBase = 4000,
-    CmdOriginalWindowTabLast = CmdOriginalWindowTabBase+39
+    CmdOriginalWindowTabLast = CmdOriginalWindowTabBase+39,
+    CmdBatchRules = 9000, CmdBatchRename, CmdBatchEncoding
 };
 
 enum class SaveChoice { Save, Discard, Cancel };
@@ -906,6 +907,7 @@ inline constexpr LanguageChoice languageChoices[] = {
 };
 inline constexpr int languageChoiceCount = sizeof(languageChoices) / sizeof(languageChoices[0]);
 inline constexpr ExtraCommand extraCommands[] = {
+    {CmdBatchRules,"多规则查找与替换"}, {CmdBatchRename,"目录批量重命名"}, {CmdBatchEncoding,"目录批量转码"},
     {CmdCharacterPanel,"字符面板"}, {CmdClipboardHistory,"剪贴板历史"},
     {CmdDistractionFree,"专注模式"}, {CmdIndentGuides,"显示缩进参考线"}, {CmdWrapSymbols,"显示自动换行符号"},
     {CmdCloseUnchanged,"关闭当前视图未修改文件"}, {CmdCloseButPinned,"关闭所有未固定文件"},

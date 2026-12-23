@@ -179,7 +179,7 @@ target_compile_definitions(disk_change_history PRIVATE Scintilla=NotepadSharpHis
 
 add_library(notepadsharp_core STATIC
     src/App.cpp src/TextEncoding.cpp src/Session.cpp src/SessionArchive.cpp src/NppImport.cpp src/NppPreferences.cpp src/NppSession.cpp src/DialogTranslations.cpp src/EditorExtras.cpp src/CodeTools.cpp src/NppMacros.cpp src/NppCommands.cpp
-    src/FolderSearch.cpp src/ReferenceFeatures.cpp src/FileTracking.cpp src/SearchOptions.cpp
+    src/FolderSearch.cpp src/NddBatch.cpp src/ReferenceFeatures.cpp src/FileTracking.cpp src/SearchOptions.cpp
     src/UnicodeRegex.cpp src/IcuData.cpp src/IcuRegex.cpp src/Search.cpp src/Navigator.cpp src/Settings.cpp src/VisualDecorations.cpp src/Toolbar.cpp
     src/FolderSearchTask.cpp src/AtomicFile.cpp src/AdvancedEditing.cpp src/CodeIntelligence.cpp src/BundledApis.cpp src/BundledFunctions.cpp src/FunctionRuleStore.cpp src/LanguagePreferences.cpp src/AutomaticInput.cpp src/TextAlgorithms.cpp
     src/VersionHistory.cpp src/FileFollower.cpp src/DiskFollow.cpp src/DiskStorage.cpp src/Recovery.cpp src/DocumentTools.cpp src/StreamArtifacts.cpp src/DocumentJavascript.cpp src/Markdown.cpp src/Tools.cpp src/CommandTrust.cpp
@@ -271,7 +271,7 @@ else()
     endif()
 endif()
 add_library(notepadsharp_ui STATIC
-    ui/wx/MainFrame.cpp ui/wx/FileWorkflow.cpp ui/wx/SearchDialog.cpp)
+    ui/wx/MainFrame.cpp ui/wx/NddBatch.cpp ui/wx/NddBatchDialog.cpp ui/wx/FileWorkflow.cpp ui/wx/SearchDialog.cpp)
 if(APPLE)
     target_sources(notepadsharp_ui PRIVATE platform/wx/NativeMessageDialog.mm platform/wx/AppleDesign.mm)
     set_source_files_properties(platform/wx/AppleDesign.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -301,13 +301,21 @@ add_custom_command(TARGET notepadSharp POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets/fonts" "${NOTEPADSHARP_FONT_DIR}")
 add_custom_command(TARGET notepadSharp POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${NOTEPADSHARP_RESOURCE_DIR}/licenses"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/COPYING"
+        "${NOTEPADSHARP_RESOURCE_DIR}/licenses/COPYING"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/LICENSE.txt"
+        "${NOTEPADSHARP_RESOURCE_DIR}/licenses/NotepadSharp-LICENSE.txt"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/notepad-minus-minus/NOTICE.md"
+        "${NOTEPADSHARP_RESOURCE_DIR}/licenses/NotepadMinusMinus-NOTICE.md"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_SOURCE_DIR}/third_party/boost_regex/LICENSE_1_0.txt"
         "${NOTEPADSHARP_RESOURCE_DIR}/licenses/Boost-LICENSE_1_0.txt")
 add_custom_command(TARGET notepadSharp POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/icu/LICENSE"
         "${NOTEPADSHARP_RESOURCE_DIR}/licenses/ICU-LICENSE.txt")
-foreach(_license "cmark-gfm/COPYING" "pugixml/LICENSE.md" "picosha2/LICENSE" "lua/LICENSE.txt"
+foreach(_license "scintilla/License.txt" "lexilla/License.txt"
+    "wxwidgets-license/licence.txt" "wxwidgets-license/lgpl.txt" "wxwidgets-license/NOTICE.md"
+    "cmark-gfm/COPYING" "pugixml/LICENSE.md" "picosha2/LICENSE" "lua/LICENSE.txt"
     "quickjs/LICENSE" "hash-library/LICENSE" "document-js/Prettier-LICENSE" "document-js/MathJax-LICENSE"
     "notepadplusplus-api/LICENSE")
     string(REPLACE "/" "-" _license_name "${_license}")

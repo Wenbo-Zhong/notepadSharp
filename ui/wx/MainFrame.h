@@ -11,6 +11,7 @@
 #include "ViewSync.h"
 #include "WorkflowDialog.h"
 #include "StartupOptions.h"
+#include "NddBatchDialog.h"
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -62,6 +63,7 @@ void runRunDialogTests(const std::filesystem::path &);
 void runSixGapTests(const std::filesystem::path &);
 void runAdditionalParityTests(const std::filesystem::path &);
 void runUtilityPanelParityTests(const std::filesystem::path &);
+void runNddBatchTests(const std::filesystem::path &);
 
 namespace notepadsharp::wxui {
 class MainFrame final : public LanguageFrame, public Host {
@@ -82,6 +84,7 @@ class MainFrame final : public LanguageFrame, public Host {
     friend void ::runSixGapTests(const std::filesystem::path &);
     friend void ::runAdditionalParityTests(const std::filesystem::path &);
     friend void ::runUtilityPanelParityTests(const std::filesystem::path &);
+    friend void ::runNddBatchTests(const std::filesystem::path &);
     std::unique_ptr<wxProgressDialog> macroProgress_;
     std::unique_ptr<wxProgressDialog> selectionProgress_;
     std::chrono::steady_clock::time_point selectionStarted_{};
@@ -89,6 +92,9 @@ class MainFrame final : public LanguageFrame, public Host {
     int macroPendingDisk_ = 0;
     MacroRunnerDialog *macroRunner_ = nullptr;
 public:
+    bool RunBatchRules(const std::vector<NddBatch::Rule> &rules,NddRulesDialog::Action action,
+        uint64_t &count,std::string &error);
+    NddBatch::Blocked BatchBlockedFiles() const;
     bool showMacroRunner(const std::vector<std::string> &names,bool current,
         const std::function<std::string(const MacroRunRequest &)> &execute) override;
     bool readBinaryClipboard(std::string &bytes,uint64_t budget,std::string &error) override;

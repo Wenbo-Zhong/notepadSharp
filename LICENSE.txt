@@ -1,48 +1,26 @@
-NotepadSharp is based on Scintilla and Lexilla.
-https://www.scintilla.org/
-
-The NotepadSharp application code in this repository is distributed under
-the same license terms as Scintilla. The Scintilla and Lexilla source trees
-under third_party/ keep their own copyright notices and the same permission
-terms.
-
+NotepadSharp
 Copyright 2026 NotepadSharp contributors
 
-All Rights Reserved
+SPDX-License-Identifier: GPL-3.0-only
 
-Permission to use, copy, modify, and distribute this software and its
-documentation for any purpose and without fee is hereby granted,
-provided that the above copyright notice appear in all copies and that
-both that copyright notice and this permission notice appear in
-supporting documentation.
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License version 3
+as published by the Free Software Foundation.
 
-THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
-SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
-AND FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
-SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
-WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE
-OR PERFORMANCE OF THIS SOFTWARE.
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See the GNU General Public License for more details.
 
+The complete license is included in COPYING.
+https://www.gnu.org/licenses/gpl-3.0.html
 
-License for Lexilla, Scintilla, and SciTE
+NotepadSharp incorporates adaptations of publicly licensed Notepad--
+source code. Original authorship, source revisions and modifications
+are documented in third_party/notepad-minus-minus/NOTICE.md.
+Notepad++ resources retain their original notices in third_party/.
 
-Copyright 1998-2021 by Neil Hodgson <neilh@scintilla.org>
-
-All Rights Reserved
-
-Permission to use, copy, modify, and distribute this software and its
-documentation for any purpose and without fee is hereby granted,
-provided that the above copyright notice appear in all copies and that
-both that copyright notice and this permission notice appear in
-supporting documentation.
-
-NEIL HODGSON DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
-SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
-AND FITNESS, IN NO EVENT SHALL NEIL HODGSON BE LIABLE FOR ANY
-SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
-WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE
-OR PERFORMANCE OF THIS SOFTWARE.
+Scintilla, Lexilla, wxWidgets and all other third-party components retain
+their own copyrights and licenses. This application license does not
+replace those licenses. See each component's license in third_party/
+and the licenses directory supplied with the application.

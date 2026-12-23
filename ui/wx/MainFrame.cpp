@@ -4058,6 +4058,9 @@ void MainFrame::CreateMenus() {
         Add(browsers,CmdBrowserEdge,"Edge"); Add(browsers,CmdBrowserIE,"Internet Explorer");
         tools->AppendSubMenu(browsers,"在浏览器中预览");
         Add(tools,CmdManageExternalTools,"外部工具...");
+        Add(tools,CmdBatchRules,"多规则查找与替换…");
+        Add(tools,CmdBatchRename,"目录批量重命名…");
+        Add(tools,CmdBatchEncoding,"目录批量转码…");
         Add(tools,CmdScriptPlugins,"Lua 脚本插件...");
         Add(tools,CmdCompareFiles,"比较两个文件...");
         Add(tools,CmdCompareCurrent,"当前文档与文件比较...");
@@ -4199,6 +4202,17 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
         }
         App::MacroCaptureGuard macroCapture(app_,app_.recordApplicationCommand(static_cast<Command>(command)));
         switch (command) {
+        case CmdBatchRules: {
+            NddRulesDialog dialog(this,[this](const auto &rules,auto action,uint64_t &count,std::string &error) {
+                return RunBatchRules(rules,action,count,error);
+            },app_.settings());
+            dialog.ShowModal(); return;
+        }
+        case CmdBatchRename: case CmdBatchEncoding: {
+            if (app_.savingForbidden()) { alert("此实例启动时禁止写入文件，目录批处理未执行。"); return; }
+            NddDirectoryDialog dialog(this,command == CmdBatchEncoding,BatchBlockedFiles(),app_.settings());
+            dialog.ShowModal(); return;
+        }
         case CmdCheckUpdate: case CmdUpdateProxy: {
             const auto settingsPath = (std::filesystem::u8path(stateDirectory())/"updater.ini").u8string();
             wxFileConfig config({}, {},W(settingsPath),{},wxCONFIG_USE_LOCAL_FILE);
@@ -4263,8 +4277,12 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
                 std::string("NotepadSharp " NOTEPADSHARP_VERSION "\n\n")+
                 "跨平台文本与代码编辑器\n\n"
                 "基于 Scintilla、Lexilla 和 wxWidgets。\n"
+                "本应用使用 GNU GPL version 3（GPL-3.0-only）。\n"
+                "批处理工具移植自 cxasm 及贡献者的 Notepad--。\n"
+                "来源：https://github.com/cxasm/notepad--\n"
+                "本应用源码：https://github.com/Wenbo-Zhong/notepadSharp\n"
                 "Notepad++ 兼容词库、工具栏资源及行为参考来自 Notepad++ 项目。\n"
-                "各组件版权与许可见随源码提供的 LICENSE 文件及 third_party 目录。\n\n"
+                "完整许可证和来源说明随应用放在 licenses 目录；源码中见 COPYING、LICENSE.txt 与 third_party。\n\n"
                 "帮助菜单提供原版 Notepad++ 文档与社区入口。\n"
                 "本应用支持的启动参数请查看「命令行参数」。";
             InformationDialog dialog(this,command == CmdCommandLineHelp ? "命令行参数" :

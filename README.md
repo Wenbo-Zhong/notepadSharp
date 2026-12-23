@@ -1,6 +1,6 @@
 # NotepadSharp
 
-NotepadSharp 基于 [Scintilla](https://www.scintilla.org/) 打造。wxWidgets 管理窗口与应用交互，编辑区使用仓库自带的 Scintilla 5.5.8 原生后端，语法着色来自 [Lexilla](https://www.scintilla.org/Lexilla.html) 5.5.4。本项目采用与 Scintilla 相同的开源许可，见 `LICENSE.txt`；第三方组件及原版资源各自的许可证保存在 `third_party/`。Scintilla 与 Lexilla 的版权归 Neil Hodgson 及其贡献者。最新非插件对齐进度、验证结果与剩余差异见 [docs/non-plugin-parity.md](docs/non-plugin-parity.md)。
+NotepadSharp 基于 [Scintilla](https://www.scintilla.org/) 打造。wxWidgets 管理窗口与应用交互，编辑区使用仓库自带的 Scintilla 5.5.8 原生后端，语法着色来自 [Lexilla](https://www.scintilla.org/Lexilla.html) 5.5.4。本应用采用 **GNU GPL v3**，见 [LICENSE.txt](LICENSE.txt) 和 [COPYING](COPYING)；第三方组件及原版资源各自的许可证保存在 `third_party/`，不因应用许可证改变而被替换。Scintilla 与 Lexilla 的版权归 Neil Hodgson 及其贡献者。复用 Notepad-- 代码的来源及修改见 [来源说明](third_party/notepad-minus-minus/NOTICE.md)。最新非插件对齐进度、验证结果与剩余差异见 [docs/non-plugin-parity.md](docs/non-plugin-parity.md)。
 
 Windows、Ubuntu 和 macOS 使用同一套编辑命令：
 
@@ -19,6 +19,7 @@ Windows、Ubuntu 和 macOS 使用同一套编辑命令：
 - 主标签内的大文件分页与恢复、全文虚拟滚动/地图、双视图同步、增量日志跟随、十六进制编辑及流式保存
 - 普通/分页矩形剪贴板互通、可导入原版 parser 的全文函数导航、目录镜像/双向冲突处理与整次回滚
 - 固定标签与颜色、保留草稿的文件重命名、移入回收站、命令行行列定位、文件路径补全和持久搜索历史
+- 多规则查找/替换/标记及 Notepad-- 规则导入导出、目录批量重命名与转码（工具菜单）
 
 Windows 目标子系统是 6.01，以 Windows 7 SP1 为兼容目标；新增 ICU 依赖后仍需 Win7 实机验证。Scintilla 的高 DPI 接口按运行时检测加载，Windows 7 上会退回 GDI。
 

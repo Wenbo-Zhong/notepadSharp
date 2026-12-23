@@ -907,6 +907,18 @@ public:
     void copyRange(DiskDocument::Match range,bool cut,const std::function<void()> &finish = {});
     void exportSelection(const std::string &path);
     const std::vector<DiskDocument::Match> &marks() const { return marks_; }
+    bool setBatchMarks(const std::string &version,std::vector<DiskDocument::Match> marks,std::string &error) {
+        if (busy() || !document_ || pageDirty() || document_->version() != version) {
+            error = "分页文档已变化，请重新标记。"; return false;
+        }
+        std::sort(marks.begin(),marks.end(),[](const auto &a,const auto &b) {
+            return a.begin < b.begin || (a.begin == b.begin && a.end < b.end);
+        });
+        marks.erase(std::unique(marks.begin(),marks.end(),[](const auto &a,const auto &b) {
+            return a.begin == b.begin && a.end == b.end;
+        }),marks.end());
+        marks_ = std::move(marks); renderMarks(); updateVirtualViewport(); return true;
+    }
     const LineBookmarks &bookmarks() const { return bookmarks_; }
     void bookmarkCommand(Command command,const std::string &paste = {});
     void gotoLine(uint64_t line,uint64_t column = 1,const std::function<void()> &finish = {}) {

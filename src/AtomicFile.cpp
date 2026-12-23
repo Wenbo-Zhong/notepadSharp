@@ -246,6 +246,17 @@ bool renameFileValidated(const std::string &source,const std::string &target,
 #ifdef _WIN32
     if (!MoveFileExW(from.c_str(),to.c_str(),MOVEFILE_WRITE_THROUGH)) { error = "重命名失败：目标已存在或不在同一文件系统。"; return false; }
 #else
+    // A case-only change on a case-insensitive volume names the same entry.
+    // Refuse a separately existing entry (including another hard link).
+    if (fs::equivalent(from,to,ec) && !ec && from.parent_path() == to.parent_path() &&
+        from.filename() != to.filename()) {
+        bool exactTarget = false;
+        for (fs::directory_iterator it(from.parent_path(),ec),end; !ec && it != end;it.increment(ec))
+            if (it->path().filename() == to.filename()) exactTarget = true;
+        if (!ec && !exactTarget && validator(source) && ::rename(from.c_str(),to.c_str()) == 0) return true;
+        error = "重命名失败：目标已经存在或源文件变化。"; return false;
+    }
+    ec.clear();
     // link exclusively creates the new name; no overwrite on any platform.
     if (::link(from.c_str(),to.c_str()) != 0) { error = "重命名失败：目标已存在或不在同一文件系统。"; return false; }
     if (!validator(source) || !validator(target) || !fs::equivalent(from,to,ec) || ec || ::unlink(from.c_str()) != 0) {

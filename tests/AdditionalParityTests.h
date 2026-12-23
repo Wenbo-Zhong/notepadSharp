@@ -9,6 +9,7 @@
 #include <wx/modalhook.h>
 #include "sha256.h"
 #include "AppleDesignTests.h"
+#include "NddBatchTests.h"
 
 inline void checkDelimiterAlgorithm() {
     struct Cursor {
@@ -68,6 +69,7 @@ inline void checkDelimiterAlgorithm() {
 }
 
 inline void runAdditionalParityTests(const std::filesystem::path &temp) {
+    runNddBatchTests(temp);
     checkDelimiterAlgorithm();
     runAppleDesignTests();
     namespace fs = std::filesystem;
