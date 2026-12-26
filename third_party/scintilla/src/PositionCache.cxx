@@ -1131,9 +1131,9 @@ void PositionCache::MeasureWidths(Surface *surface, const ViewStyle &vstyle, uns
 	}
 
 	size_t probe = pces.size();	// Out of bounds
-	if ((!pces.empty()) && (sv.length() < 30)) {
-		// Only store short strings in the cache so it doesn't churn with
-		// long comments with only a single comment.
+	if (!pces.empty() && !sv.empty() && sv.length() <= BreakFinder::lengthEachSubdivision) {
+		// Include the bounded fragments produced when BreakFinder splits long
+		// runs. Repeated fragments reuse exact measurements, including ligatures.
 
 		// Two way associative: try two probe positions.
 		const size_t hashValue = PositionCacheEntry::Hash(styleNumber, unicode, sv);

@@ -114,7 +114,7 @@ inline void runVisualWorkflowTests(const std::filesystem::path &temp) {
             </NotepadPlus>)XML");
         require(readNppConfiguration(toolbarConfig,toolbarSettings,error) &&
             toolbarSettings.toolbarHidden == std::vector<int>({2,7}) &&
-            toolbarSettings.toolbarIconDirectory == (root/"toolbarIcons/my-icons").u8string(),
+            toolbarSettings.toolbarIconDirectory == (root/"toolbarIcons"/"my-icons").u8string(),
             "original toolbar config checks both index and command, and resolves custom icon directory");
         require(saveSettings((root/"toolbar-settings.nsp").u8string(),toolbarSettings) &&
             loadSettings((root/"toolbar-settings.nsp").u8string(),restored) &&

@@ -54,8 +54,14 @@ inline void runSixGapTests(const std::filesystem::path &temp) {
         auto *editor = new NativeEditor(&dialog,wxID_ANY); editor->SendMsg(SCI_STYLESETSIZE,STYLE_DEFAULT,12);
         DialogLanguage language; language.apply(&dialog,EditorSettings{});
         const auto original = label->GetFont();
-        language.apply(&dialog,preferences);
-        require(label->GetFont().GetPointSize() == 18 && label->GetFont().GetFaceName() == "Menlo" &&
+        auto displayPreferences = preferences;
+#ifdef __WXMSW__
+        // Keep the Menlo import check above. Render with a Windows font present here.
+        displayPreferences.dialogFontFace = "Consolas";
+#endif
+        language.apply(&dialog,displayPreferences);
+        require(label->GetFont().GetPointSize() == 18 &&
+            label->GetFont().GetFaceName() == wxString::FromUTF8(displayPreferences.dialogFontFace) &&
             editor->SendMsg(SCI_STYLEGETSIZE,STYLE_DEFAULT) == 12,"dialog font applies to controls while preserving editor font");
         language.apply(&dialog,EditorSettings{});
         require(label->GetFont() == original,"clearing dialog font restores original system font");

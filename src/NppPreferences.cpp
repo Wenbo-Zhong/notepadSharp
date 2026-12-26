@@ -203,6 +203,32 @@ bool readNppPreferences(pugi::xml_node configs,EditorSettings &s,NppImportReport
             boolean("vertical",s.tabVertical); boolean("multiLine",s.tabMultiLine); boolean("reduce",s.tabReduced);
             boolean("buttonsOninactiveTabs",s.tabInactiveButtons); boolean("pinButton",s.tabPinButton);
             boolean("showOnlyPinnedButton",s.tabOnlyPinnedButton); integer("tabCompactLabelLen",s.tabCompactLength,0,INT_MAX);
+        } else if (name == "multiInst") {
+            integer("setting",s.multiInstanceMode,0,2);
+        } else if (name == "TrayIcon") {
+            const std::string value = node.text().get();
+            if (value == "no" || value == "0") s.trayMode = 0;
+            else if (value == "yes" || value == "1") s.trayMode = 1;
+            else if (value == "2" || value == "3") s.trayMode = value.front()-'0';
+            else valid = false;
+            if (valid) ++report.preferences;
+        } else if (name == "noUpdate") {
+            const std::string legacy = node.text().get();
+            if (legacy == "no" || legacy == "yes") { s.updateMode = legacy == "no" ? 1 : 0; ++report.preferences; }
+            else if (!legacy.empty()) valid = false;
+            integer("autoUpdateMode",s.updateMode,0,2);
+            integer("intervalDays",s.updateIntervalDays,-36500,36500);
+            if (s.updateIntervalDays < 0) s.updateIntervalDays = -s.updateIntervalDays;
+            integer("nextUpdateDate",s.nextUpdateDate,0,99991231);
+        } else if (name == "FindWindowPosition") {
+            s.findWindowImported = true;
+            if (node.attribute("left") && node.attribute("top") && node.attribute("right") && node.attribute("bottom")) {
+                integer("left",s.findWindowLeft,INT_MIN,INT_MAX);
+                integer("top",s.findWindowTop,INT_MIN,INT_MAX);
+                integer("right",s.findWindowRight,INT_MIN,INT_MAX);
+                integer("bottom",s.findWindowBottom,INT_MIN,INT_MAX);
+            }
+            boolean("isLessModeOn",s.findWindowLessMode);
         } else if (name == "MISC") {
             bool withoutExt = !s.documentExtColumn,withoutPath = !s.documentPathColumn;
             boolean("fileSwitcherWithoutExtColumn",withoutExt); boolean("fileSwitcherWithoutPathColumn",withoutPath);
@@ -210,6 +236,9 @@ bool readNppPreferences(pugi::xml_node configs,EditorSettings &s,NppImportReport
             integer("fileSwitcherExtWidth",s.documentExtWidth,0,INT_MAX);
             integer("fileSwitcherPathWidth",s.documentPathWidth,0,INT_MAX);
             boolean("docPeekOnTab",s.docPeekOnTab);
+            boolean("docPeekOnMap",s.docPeekOnMap);
+            boolean("isFolderDroppedOpenFiles",s.folderDropOpenFiles);
+            boolean("backSlashIsEscapeCharacterForSql",s.sqlBackslashEscapes);
             boolean("sortFunctionList",s.functionSort);
         } else if (name == "RememberLastSession") textBool(s.restoreSession);
         else if (name == "DetectEncoding") textBool(s.detectEncoding);

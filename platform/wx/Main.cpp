@@ -3,6 +3,7 @@
 #include "StartupOptions.h"
 #include "NativeMessageDialog.h"
 #ifdef _WIN32
+#include "InstancePolicy.h"
 #include "WindowsInstance.h"
 #endif
 #include <wx/dir.h>
@@ -25,6 +26,13 @@ public: bool OnInit() override {
         exitImmediately_ = true; return true;
     }
 #ifdef _WIN32
+    if (notepadsharp::wxui::useInstancePreference(options)) {
+        const auto directory = options.stateDirectory.empty() ?
+            U(wxStandardPaths::Get().GetUserConfigDir()+"/NotepadSharp") : options.stateDirectory;
+        EditorSettings settings;
+        if (loadSettings((std::filesystem::u8path(directory)/"settings.nsp").u8string(),settings))
+            notepadsharp::wxui::applyInstancePreference(options,settings.multiInstanceMode,settings.sessionExtension);
+    }
     instance_ = std::make_unique<notepadsharp::wxui::WindowsInstance>();
     if (instance_->forwardOrListen(options)) {
         exitImmediately_ = true; return true;

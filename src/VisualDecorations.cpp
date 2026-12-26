@@ -146,10 +146,25 @@ std::vector<DecorationRange> clickableUrls(const std::string &text,const std::st
     std::istringstream tokens("ftp:// http:// https:// mailto: file:// "+custom);
     for (std::string value;tokens >> value;) schemes.push_back(lower(value));
     std::vector<DecorationRange> ranges;
-    const auto folded = lower(text);
+    // A single unwrapped line can span the entire document. Avoid making a
+    // lower-case copy and comparing every scheme at every byte on each repaint.
+    if (text.find(':') == std::string::npos && std::all_of(schemes.begin(),schemes.end(),
+        [](const auto &value) { return value.find(':') != std::string::npos; })) return ranges;
+    unsigned char folded[256];
+    bool initial[256]{};
+    for (int c = 0;c < 256;++c) folded[c] = static_cast<unsigned char>(c < 128 ? std::tolower(c) : c);
+    for (const auto &value : schemes) initial[static_cast<unsigned char>(value.front())] = true;
     for (size_t i = 0;i < text.size();) {
+        const auto first = folded[static_cast<unsigned char>(text[i])];
+        if (!initial[first]) { ++i; continue; }
         size_t scheme = 0;
-        for (const auto &value : schemes) if (folded.compare(i,value.size(),value) == 0) { scheme = value.size(); break; }
+        for (const auto &value : schemes) {
+            if (static_cast<unsigned char>(value.front()) != first || value.size() > text.size()-i) continue;
+            if (std::equal(value.begin(),value.end(),text.begin()+i,
+                [&](unsigned char expected,unsigned char actual) { return expected == folded[actual]; })) {
+                scheme = value.size(); break;
+            }
+        }
         if (!scheme) { ++i; continue; }
         size_t end = i+scheme;
         for (;end < text.size();) {
@@ -160,9 +175,12 @@ std::vector<DecorationRange> clickableUrls(const std::string &text,const std::st
         }
         while (end > i+scheme && (text[end-1] == '.' || text[end-1] == ',' || text[end-1] == ';' || text[end-1] == '!')) --end;
         if (end > i+scheme && i && (text[i-1] == '\'' || text[i-1] == '`') && text[end-1] == text[i-1]) --end;
-        for (const auto pair : {std::pair<char,char>{'(',')'},{'[',']'}})
-            while (end > i+scheme && text[end-1] == pair.second &&
-                std::count(text.begin()+i,text.begin()+end,pair.second) > std::count(text.begin()+i,text.begin()+end,pair.first)) --end;
+        for (const auto pair : {std::pair<char,char>{'(',')'},{'[',']'}}) {
+            if (end <= i+scheme || text[end-1] != pair.second) continue;
+            auto excess = std::count(text.begin()+i,text.begin()+end,pair.second) -
+                std::count(text.begin()+i,text.begin()+end,pair.first);
+            while (excess > 0 && end > i+scheme && text[end-1] == pair.second) { --end; --excess; }
+        }
         if (end > i+scheme) ranges.push_back({i,end});
         i = std::max(end,i+scheme);
     }

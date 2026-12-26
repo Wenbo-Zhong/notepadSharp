@@ -12,7 +12,7 @@ namespace notepadsharp::wxui {
 
 class TrayIcon final : public wxTaskBarIcon {
 public:
-    enum class Action { Restore, New, NewAndPaste, Open, Disable };
+    enum class Action { Restore, New, NewAndPaste, Open, Disable, Exit };
     explicit TrayIcon(std::function<void(Action)> invoke) : invoke_(std::move(invoke)) {
 #if wxUSE_SVG
         icon_ = wxBitmapBundle::FromSVG(
@@ -45,6 +45,7 @@ private:
         add("打开文件…",Action::Open);
         menu->AppendSeparator();
         add("退出托盘模式",Action::Disable);
+        add("退出 NotepadSharp",Action::Exit);
         return menu;
     }
 

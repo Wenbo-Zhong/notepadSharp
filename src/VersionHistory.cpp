@@ -126,6 +126,9 @@ bool VersionHistory::captureStream(const std::string &source,const std::string &
             remaining -= n;
         }
         if (equal) {
+            // Windows denies deletion while this comparison still holds the
+            // new snapshot open. Keep the older, identical version.
+            current.close();
             fs::remove(fs::u8path(target),ec);
             if (ec) { error = ec.message(); return false; }
         }

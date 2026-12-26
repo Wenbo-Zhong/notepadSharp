@@ -57,6 +57,8 @@ public:
         language_.apply(this,settings); updateMode(); Layout(); CentreOnParent();
     }
     int SearchModal() {
+        // wxMSW treats a nonzero return code as EndModal during initialization.
+        SetReturnCode(0);
         const int result = ShowModal();
         Hide();
         if (result == wxID_OK) execute_(accepted_,acceptedLines_);

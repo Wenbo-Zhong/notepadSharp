@@ -8994,8 +8994,11 @@ sptr_t Editor::WndProc(Message iMessage, uptr_t wParam, sptr_t lParam) {
 		return mouseSelectionRectangularSwitch;
 
 	case Message::SetMultipleSelection:
-		multipleSelection = wParam != 0;
-		InvalidateCaret();
+		// Invalidating the caret can force layout of an entire long line.
+		if (multipleSelection != (wParam != 0)) {
+			multipleSelection = wParam != 0;
+			InvalidateCaret();
+		}
 		break;
 
 	case Message::GetMultipleSelection:

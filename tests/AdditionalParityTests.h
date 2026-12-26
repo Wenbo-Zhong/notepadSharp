@@ -344,10 +344,10 @@ inline void runAdditionalParityTests(const std::filesystem::path &temp) {
         const auto zoom = bar->GetZoomControl();
         require(print->RenderPage(1) && printFrame.GetStatusBar()->GetStatusText() == "第 1 页，共 1 页",
             "actual native page rendering reports the page in the current application language");
-        const auto ltrX = close->GetPosition().x;
+        const auto ltrX = close->GetScreenPosition().x;
         require(parent.app_.setSettings(translated),"publish language to actual system print preview");
         require(printFrame.GetTitle() == "CUSTOM print preview" && printFrame.GetLayoutDirection() == wxLayout_RightToLeft &&
-            close->GetLabel() == "Close" && bar->GetZoomControl() == zoom && close->GetPosition().x != ltrX &&
+            close->GetLabel() == "Close" && bar->GetZoomControl() == zoom && close->GetScreenPosition().x != ltrX &&
             printFrame.GetStatusBar()->GetStatusText() == "Page 1 of 1",
             "print preview title, native control text and sizer geometry change together without changing zoom");
         auto statusLanguage = translated;

@@ -13,6 +13,8 @@
 class SearchFrame final : public LanguageDialog {
 public:
     explicit SearchFrame(wxWindow *owner,bool parametersOnly = false);
+    ~SearchFrame() override;
+    bool Show(bool show = true) override;
     void ShowFor(const FindRequest &seed,bool replaceMode,
                  const std::function<void(const FindRequest &)> &perform);
     void SetFeedback(const wxString &message) { status_->SetLabel(message); }
@@ -46,6 +48,8 @@ private:
     wxStaticText *replaceLabel_ = nullptr, *compactOptions_ = nullptr;
     wxSizer *transferButtons_ = nullptr, *options_ = nullptr, *modeRow_ = nullptr, *appearance_ = nullptr;
     bool compact_ = false;
+    wxRect savedRect_;
+    wxComboBox *openCombo_ = nullptr;
     int layoutPage_ = wxNOT_FOUND;
     wxChoice *syntax_ = nullptr, *encoding_ = nullptr;
     wxTextEntry *find_, *replace_;
@@ -86,6 +90,9 @@ private:
     void StoreOptions();
     void ApplyTransparency(bool active);
     void ToggleCompactMode();
+    void SaveLayout();
+    void RestorePosition();
+    void BindHistoryKeys(wxComboBox *combo,std::vector<std::string> &items);
     void UseActiveDirectory();
     void UpdateLayout(int page);
     void RefreshProjects();

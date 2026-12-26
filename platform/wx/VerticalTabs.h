@@ -162,6 +162,11 @@ class VerticalTabs final : public wxScrolledWindow {
     std::function<void(int)> select_,close_,pin_,context_;
     std::function<void(int,int)> move_;
     std::function<wxString(int,const wxString &)> tooltip_;
+    std::function<void(int)> preview_;
+    void clearHover() {
+        if (hovered_ && preview_) preview_(0);
+        hovered_ = 0; UnsetToolTip(); Refresh();
+    }
     bool visibleButton(const VerticalTabRow &row) const {
         return row.id == active_ || row.id == hovered_ || settings_.tabInactiveButtons;
     }
@@ -260,15 +265,16 @@ class VerticalTabs final : public wxScrolledWindow {
 public:
     VerticalTabs(wxWindow *parent,std::function<void(int)> select,std::function<void(int)> close,
         std::function<void(int)> pin,std::function<void(int)> context,std::function<void(int,int)> move,
-        std::function<wxString(int,const wxString &)> tooltip = {})
+        std::function<wxString(int,const wxString &)> tooltip = {},std::function<void(int)> preview = {})
         : wxScrolledWindow(parent,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxBORDER_NONE|wxVSCROLL),
           select_(std::move(select)),close_(std::move(close)),pin_(std::move(pin)),context_(std::move(context)),
-          move_(std::move(move)),tooltip_(std::move(tooltip)) {
+          move_(std::move(move)),tooltip_(std::move(tooltip)),preview_(std::move(preview)) {
         SetName("vertical_document_tabs"); SetMinSize(FromDIP(wxSize(34,60)));
         SetBackgroundStyle(wxBG_STYLE_PAINT); SetScrollRate(0,1);
         Bind(wxEVT_PAINT,&VerticalTabs::paint,this);
         Bind(wxEVT_SIZE,[this](wxSizeEvent &e) { layoutTabs(); e.Skip(); });
         Bind(wxEVT_LEFT_DOWN,[this](wxMouseEvent &e) {
+            if (preview_) preview_(0);
             const auto n = hitTest(e.GetPosition()); if (n == wxNOT_FOUND) return;
             const int id = rows_[n].id;
             const auto point = CalcUnscrolledPosition(e.GetPosition());
@@ -291,10 +297,15 @@ public:
                 (std::abs(e.GetPosition().y-pressedPoint_.y) > FromDIP(4) ||
                  std::abs(e.GetPosition().x-pressedPoint_.x) > FromDIP(4))) move_(id,rows_[n].id);
         });
-        Bind(wxEVT_MOUSE_CAPTURE_LOST,[this](wxMouseCaptureLostEvent &) { pressed_ = pressedButton_ = 0; });
+        Bind(wxEVT_MOUSE_CAPTURE_LOST,[this](wxMouseCaptureLostEvent &) { pressed_ = pressedButton_ = 0; clearHover(); });
         Bind(wxEVT_MOTION,[this](wxMouseEvent &e) {
             const auto n = hitTest(e.GetPosition()); const int hover = n == wxNOT_FOUND ? 0 : rows_[n].id;
             if (hover != hovered_) { hovered_ = hover; UnsetToolTip(); Refresh(); }
+            if (preview_ && settings_.docPeekOnMap) {
+                const bool body = hover && !pressed_ && e.Moving() &&
+                    !actionRect(n,true).Contains(e.GetPosition()) && !actionRect(n,false).Contains(e.GetPosition());
+                preview_(body ? hover : 0);
+            }
             if (n != wxNOT_FOUND && e.Moving() && !GetToolTip()) {
                 const auto &row = rows_[n];
                 SetToolTip(tooltip_ ? tooltip_(row.id,row.title) : row.title);
@@ -304,12 +315,14 @@ public:
                 else if (e.GetPosition().y > GetClientSize().y) Scroll(0,GetViewStart().y+FromDIP(20));
             }
         });
-        Bind(wxEVT_LEAVE_WINDOW,[this](wxMouseEvent &) { hovered_ = 0; UnsetToolTip(); Refresh(); });
+        Bind(wxEVT_LEAVE_WINDOW,[this](wxMouseEvent &) { clearHover(); });
         Bind(wxEVT_RIGHT_DOWN,[this](wxMouseEvent &e) {
+            if (preview_) preview_(0);
             const auto n = hitTest(e.GetPosition());
             if (n != wxNOT_FOUND) context_(rows_[n].id);
         });
         Bind(wxEVT_MIDDLE_UP,[this](wxMouseEvent &e) {
+            if (preview_) preview_(0);
             const auto n = hitTest(e.GetPosition());
             if (n != wxNOT_FOUND) close_(rows_[n].id);
         });
@@ -330,10 +343,8 @@ public:
     }
     void update(std::vector<VerticalTabRow> rows,int active,const EditorSettings &settings,bool focused = true) {
         if (hovered_ && (active != active_ || settings.docPeekOnTab != settings_.docPeekOnTab ||
-            std::none_of(rows.begin(),rows.end(),[this](const auto &row) { return row.id == hovered_; }))) {
-            hovered_ = 0;
-            UnsetToolTip();
-        }
+            settings.docPeekOnMap != settings_.docPeekOnMap || !settings.tabVertical ||
+            std::none_of(rows.begin(),rows.end(),[this](const auto &row) { return row.id == hovered_; }))) clearHover();
         rows_ = std::move(rows); active_ = active; settings_ = settings; focused_ = focused;
         auto font = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
         font.SetPointSize(settings.tabReduced ? std::max(11,font.GetPointSize()-1) : std::max(13,font.GetPointSize()));

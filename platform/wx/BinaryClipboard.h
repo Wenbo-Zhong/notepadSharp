@@ -59,6 +59,34 @@ inline bool read(std::string &bytes,uint64_t budget,std::string &error) {
         error = "二进制内容超过选区文本资源限额，文档保留。"; return false;
 #endif
     }
+#ifdef __WXMSW__
+    // wxMSW derives CF_TEXT's length from strlen, truncating embedded NULs.
+    // Read both native formats while holding the same clipboard lock.
+    if (wxTheClipboard->IsSupported(lengthFormat())) {
+        if (!::OpenClipboard(nullptr)) { error = "无法打开系统剪贴板。"; return false; }
+        struct NativeClose { ~NativeClose() { ::CloseClipboard(); } } nativeClose;
+        struct LockedData {
+            HGLOBAL handle;
+            const void *data;
+            explicit LockedData(UINT format) : handle(::GetClipboardData(format)),
+                data(handle ? ::GlobalLock(handle) : nullptr) {}
+            ~LockedData() { if (data) ::GlobalUnlock(handle); }
+        };
+        const LockedData marker(lengthFormat().GetFormatId());
+        if (!marker.data || ::GlobalSize(marker.handle) != 4) {
+            error = "原版二进制剪贴板长度无效，文档保留。"; return false;
+        }
+        const auto *p = static_cast<const unsigned char *>(marker.data);
+        const auto length = uint32_t(p[0]) | uint32_t(p[1])<<8 | uint32_t(p[2])<<16 | uint32_t(p[3])<<24;
+        if (length > budget) { error = "二进制内容超过选区文本资源限额，文档保留。"; return false; }
+        const LockedData payload(CF_TEXT);
+        if (!payload.data || length > ::GlobalSize(payload.handle)) {
+            error = "二进制剪贴板长度超出数据范围，文档保留。"; return false;
+        }
+        bytes.assign(static_cast<const char *>(payload.data),length);
+        return true;
+    }
+#endif
     wxCustomDataObject raw(rawFormat());
     if (!wxTheClipboard->GetData(raw)) { error = "无法读取二进制剪贴板。"; return false; }
     size_t length = raw.GetSize();

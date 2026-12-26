@@ -1,9 +1,28 @@
 #pragma once
 #include "DirectorySync.h"
 #include "pugixml.hpp"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 inline void runDirectorySyncTests(const fs::path &temp) {
     const auto root = temp/"directory-transactions",left = root/"left",right = root/"right";
     fs::create_directories(left/"empty"); fs::create_directories(right/"obsolete"/"nested");
+#ifdef _WIN32
+    // A distinct timestamp catches silently skipping directory metadata on Windows.
+    const auto empty = left/"empty";
+    HANDLE dir = CreateFileW(empty.c_str(),FILE_WRITE_ATTRIBUTES,0,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    require(dir != INVALID_HANDLE_VALUE,"open empty directory for timestamp fixture");
+    const SYSTEMTIME oldDate{2020,1,0,2,12,0,0,0};
+    FILETIME oldTime{};
+    const bool dated = SystemTimeToFileTime(&oldDate,&oldTime) && SetFileTime(dir,nullptr,nullptr,&oldTime);
+    CloseHandle(dir);
+    require(dated,"set empty directory timestamp fixture");
+#else
+    fs::last_write_time(left/"empty",fs::file_time_type::clock::now()-std::chrono::hours(24));
+#endif
     write(left/"same","same"); write(right/"same","same");
     write(left/"updated","new"); write(right/"updated","old");
     write(left/"new",std::string("中\0data",8)); write(right/"obsolete"/"nested"/"gone","remove");
@@ -27,6 +46,8 @@ inline void runDirectorySyncTests(const fs::path &temp) {
     require(readFile(right/"updated") == "new" && readFile(right/"new") == readFile(left/"new") &&
         fs::is_directory(right/"empty") && !fs::exists(right/"obsolete") && readFile(right/"type") == "now file",
         "mirror replaces complete desired tree including Unicode binary files and empty directories");
+    require(fs::last_write_time(right/"empty") == fs::last_write_time(left/"empty"),
+        "mirror preserves the empty directory's modification time");
     require(directorySyncLastTransaction(options.statePath) == mirrorJournal,"successful transaction persists baseline and rollback location");
     write(right/"same","external");
     require(!rollbackDirectorySync(mirrorJournal,progress,result) && readFile(right/"same") == "external" &&

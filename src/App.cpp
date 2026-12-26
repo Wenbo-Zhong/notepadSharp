@@ -33,6 +33,10 @@
 #include <sstream>
 #include <set>
 
+static bool hasLongLines(size_t bytes,intptr_t lines) {
+    return bytes >= 256*1024 && bytes/static_cast<size_t>(std::max<intptr_t>(1,lines)) >= 64*1024;
+}
+
 void Host::updateLineNumberMargins(int doc,bool shown,bool dynamic) {
     updateLineNumberMargin([&](unsigned m,uintptr_t w,intptr_t l) { return send(doc,m,w,l); },shown,dynamic);
 }
@@ -48,7 +52,7 @@ std::string fileNameOf(const std::string &path) {
     return std::filesystem::u8path(path).filename().u8string();
 }
 
-std::string readFile(const std::string &path, std::string &error) {
+std::string readFile(const std::string &path, std::string &error,uint64_t limit = DiskDocument::NormalLimit) {
     std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
     if (!in) {
         error = "无法打开文件。";
@@ -59,7 +63,10 @@ std::string readFile(const std::string &path, std::string &error) {
     while (in) {
         in.read(buffer,sizeof(buffer));
         const auto n = static_cast<size_t>(in.gcount());
-        if (bytes.size()+n > DiskDocument::NormalLimit) { error = "文件超过 16 MiB，请使用分页编辑窗口。"; return {}; }
+        if (bytes.size()+n > limit) {
+            error = "文件超过 "+std::to_string(limit/(1024*1024))+" MiB，请使用分页编辑窗口。";
+            return {};
+        }
         bytes.append(buffer,n);
     }
     if (in.bad()) { error = "读取文件失败。"; return {}; }
@@ -322,8 +329,14 @@ bool App::documentToolCommand(Command command) {
     return true;
 }
 void App::gotoPosition(size_t position) {
-    send(SCI_GOTOPOS, std::min<size_t>(position, static_cast<size_t>(send(SCI_GETLENGTH))));
-    send(SCI_SCROLLCARET);
+    const auto target = std::min<size_t>(position,static_cast<size_t>(send(SCI_GETLENGTH)));
+    // A new document and the default command-line 1:1 both land here. Do
+    // not measure an entire line just to scroll to an already visible origin.
+    if (target == 0 && !send(SCI_GETFIRSTVISIBLELINE) && !send(SCI_GETXOFFSET) &&
+        send(SCI_GETBIDIRECTIONAL) == SC_BIDIRECTIONAL_DISABLED)
+        send(SCI_SETEMPTYSELECTION,0);
+    else
+        send(SCI_GOTOPOS,target); // Also calls EnsureCaretVisible.
 }
 void App::gotoLine(uint64_t line,uint64_t column) {
     if (!active() || !line || !column) return;
@@ -331,7 +344,8 @@ void App::gotoLine(uint64_t line,uint64_t column) {
     const auto target = static_cast<intptr_t>(std::min(line,count)-1);
     const auto position = send(SCI_FINDCOLUMN,target,static_cast<intptr_t>(std::min<uint64_t>(column-1,INT32_MAX)));
     send(SCI_ENSUREVISIBLE,target);
-    send(SCI_GOTOPOS,position); send(SCI_SCROLLCARET); updateStatus();
+    gotoPosition(position);
+    updateStatus();
 }
 bool App::setTabColor(int color) {
     auto *doc = active();
@@ -384,7 +398,7 @@ bool App::renameActiveFile(const std::string &path) {
     if (std::filesystem::equivalent(std::filesystem::u8path(old),std::filesystem::u8path(target),ec) && !ec) return true;
     for (const auto &other : docs_) if (other.id != doc->id && other.path == target) { host_.alert("目标已在另一个标签打开。"); return false; }
     std::string error;
-    const auto previous = readFile(old,error);
+    const auto previous = readFile(old,error,fullTextLimit);
     if (!error.empty() || !renameFileChecked(old,target,previous,error)) { host_.alert(error); return false; }
     recentFiles_.erase(std::remove(recentFiles_.begin(),recentFiles_.end(),oldKey),recentFiles_.end());
     closedFiles_.erase(std::remove(closedFiles_.begin(),closedFiles_.end(),old),closedFiles_.end());
@@ -401,7 +415,7 @@ bool App::deleteActiveFile() {
     const auto key = std::filesystem::absolute(std::filesystem::u8path(path),ec).lexically_normal().u8string();
     if (ec) { host_.alert("文件路径无效。"); return false; }
     std::string error;
-    const auto previous = readFile(path,error);
+    const auto previous = readFile(path,error,fullTextLimit);
     if (!error.empty()) { host_.alert(error); return false; }
     if (!host_.askDeleteFile(path)) return false;
     if (!trashFileChecked(path,previous,error)) {
@@ -425,6 +439,16 @@ EditorSettings App::settings() const {
     host_.captureViewPreferences(s);
     return s;
 }
+bool App::recordUpdateDate(int date) {
+    if (!canWriteState() || suppressSettingsSave_ || !settings_.updateMode) return false;
+    auto updated = settings();
+    updated.nextUpdateDate = date;
+    if (!saveSettings((std::filesystem::u8path(host_.stateDirectory())/"settings.nsp").u8string(),updated))
+        return false;
+    settings_.nextUpdateDate = date;
+    return true;
+}
+
 bool App::setSettings(const EditorSettings &s) {
     if (!validateSettings(s) || !validateCustomLanguages(customLanguages_,s.resources)) return false;
     if (completionJob_) completionJob_->progress.cancel = true;
@@ -494,7 +518,8 @@ void App::refreshDecorations(const DecorationSend &origin,int docId) {
     for (size_t n = 0;n < views.size();++n) {
         const auto &view = views[n];
         if (!view.send) continue;
-        configureDecorations(view.send,settings_);
+        // applyPortableViewPreferences sets indicator styles for both panes.
+        // Reapplying them on every UI update invalidates the entire line layout.
         const bool first = cleared.insert(view.send(SCI_GETDOCPOINTER,0,0)).second;
         if (first) { clearDecoration(view.send,SmartIndicator); clearDecoration(view.send,UrlIndicator); }
         if (settings_.smartOtherView || (n == 0 && view.document == sourceId))
@@ -808,7 +833,10 @@ SyntaxConfiguration App::languagePreferences(SyntaxConfiguration configuration) 
     const auto indent = effectiveLanguageIndent(settings_,syntaxThemeLanguage(configuration.properties,configuration.lexer));
     configuration.tabWidth = indent.tabWidth;
     configuration.properties.erase(std::remove_if(configuration.properties.begin(),configuration.properties.end(),
-        [](const auto &p) { return p.first.rfind("notepadsharp.indent.",0) == 0; }),configuration.properties.end());
+        [](const auto &p) { return p.first.rfind("notepadsharp.indent.",0) == 0 || p.first == "sql.backslash.escapes"; }),
+        configuration.properties.end());
+    if (configuration.lexer == "sql")
+        configuration.properties.emplace_back("sql.backslash.escapes",settings_.sqlBackslashEscapes ? "1" : "0");
     configuration.properties.emplace_back("notepadsharp.indent.useTabs",indent.useTabs ? "1" : "0");
     configuration.properties.emplace_back("notepadsharp.indent.backspaceUnindent",indent.backspaceUnindent ? "1" : "0");
     return configuration;
@@ -982,14 +1010,16 @@ void App::start(bool restoreSession) {
     if (!restored) onCommand(CmdNew);
 }
 
-void App::openPath(const std::string &path) {
+void App::openPath(const std::string &path,bool interactive) {
     for (const Doc &doc : docs_) {
         std::error_code ec;
         if (!doc.path.empty() && std::filesystem::equivalent(std::filesystem::u8path(path), std::filesystem::u8path(doc.path), ec) && !ec) { rememberFile(path); onTabChanged(doc.id); return; }
     }
-    if (host_.openSpecialFile(path)) { rememberFile(path); return; }
+    const auto route = host_.routeOpen(path,interactive);
+    if (route == OpenRoute::Cancelled) return;
+    if (route == OpenRoute::Handled) { rememberFile(path); return; }
     std::string error;
-    std::string data = readFile(path, error);
+    std::string data = readFile(path,error,route == OpenRoute::FullText ? fullTextLimit : DiskDocument::NormalLimit);
     if (!error.empty()) {
         host_.alert(error);
         if (docs_.empty()) {
@@ -1023,31 +1053,47 @@ void App::openPath(const std::string &path) {
     if (!doc) {
         return;
     }
-    doc->encoding = encoding;
-    doc->savedEncoding = encoding;
-    doc->originalCharset = settings_.detectEncoding && TextEncoding::codecName(encoding).compare(0,4,"UTF-") != 0;
-    doc->savedDiskHash = originalHash; doc->savedDiskHashKnown = true;
     send(SCI_SETCODEPAGE, SC_CP_UTF8);
     const auto collectingUndo = send(SCI_GETUNDOCOLLECTION);
     const auto changeHistory = send(SCI_GETCHANGEHISTORY);
     send(SCI_SETCHANGEHISTORY,0);
     send(SCI_SETUNDOCOLLECTION,0);
     send(SCI_SETREADONLY,0);
+    send(SCI_SETSTATUS,SC_STATUS_OK);
     send(SCI_CLEARALL);
     send(SCI_ADDTEXT, data.size(), reinterpret_cast<intptr_t>(data.data()));
+    const bool loaded = send(SCI_GETSTATUS) == SC_STATUS_OK && send(SCI_GETLENGTH) == intptr_t(data.size());
+    if (!loaded) {
+        send(SCI_SETSTATUS,SC_STATUS_OK);
+        send(SCI_CLEARALL);
+    }
     send(SCI_SETUNDOCOLLECTION,collectingUndo);
     send(SCI_EMPTYUNDOBUFFER);
     send(SCI_SETSAVEPOINT);
     send(SCI_SETCHANGEHISTORY,changeHistory);
+    if (!loaded) {
+        applyReadOnly(*doc);
+        host_.alert("编辑器未能载入完整文件，原文件未修改。请使用分页编辑。");
+        return;
+    }
+    doc->encoding = encoding;
+    doc->savedEncoding = encoding;
+    doc->originalCharset = settings_.detectEncoding && TextEncoding::codecName(encoding).compare(0,4,"UTF-") != 0;
+    doc->savedDiskHash = originalHash; doc->savedDiskHashKnown = true;
     doc->path = path; doc->bufferName.clear(); doc->tabRenamed = false;
     doc->language = -1; doc->languageFromMenu = false; doc->customLanguage.clear();
     observeDisk(*doc); rememberFile(path);
     applyReadOnly(*doc);
     doc->modified = false;
     send(SCI_SETEOLMODE,firstLineEnding(data,settings_.defaultEol < 0 ? host_.defaultEol() : settings_.defaultEol));
+#ifdef _WIN32
+    // Only opt in for very long lines. Scintilla caps the worker count at
+    // hardware concurrency and checks the surface supports thread-safe metrics.
+    send(SCI_SETLAYOUTTHREADS,hasLongLines(data.size(),send(SCI_GETLINECOUNT)) ? 4 : 1);
+#endif
     applyLexer(*doc);
     applyView(doc->id);
-    send(SCI_GOTOPOS, 0);
+    gotoPosition(0);
     if (monitoringMode_ && !restoring_) startMonitoring(*doc);
     touchTitles();
 }
@@ -1107,6 +1153,10 @@ bool App::save(Doc &doc, bool forceDialog,bool periodic) {
         else host_.alert(error);
         return false;
     }
+    // Saving the same plain-text file does not change its lexer or view.
+    // Resetting either forces another full layout of a long line on repaint.
+    const bool keepLayout = !periodic && doc.path == path && doc.lexer == "null" &&
+        hasLongLines(data.size(),sendTo(doc.id,SCI_GETLINECOUNT));
     if (doc.path != path && !doc.languageFromMenu) { doc.language = -1; doc.customLanguage.clear(); }
     doc.path = path;
     if (!periodic) { doc.bufferName.clear(); doc.tabRenamed = false; doc.absentPlaceholder = false; }
@@ -1116,7 +1166,7 @@ bool App::save(Doc &doc, bool forceDialog,bool periodic) {
     doc.savedDiskHash = diskHash(encoded); doc.savedDiskHashKnown = true;
     sendTo(doc.id, SCI_SETSAVEPOINT);
     doc.modified = false;
-    if (!periodic) { applyLexer(doc); applyView(doc.id); }
+    if (!periodic && !keepLayout) { applyLexer(doc); applyView(doc.id); }
     applyReadOnly(doc);
     touchTitles();
     checkpoint();

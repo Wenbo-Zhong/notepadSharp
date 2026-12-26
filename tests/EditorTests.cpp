@@ -1,6 +1,11 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include "App.h"
+#include <wx/evtloop.h>
 #include "Scintilla.h"
 #include "TextEncoding.h"
 #include "SearchOptions.h"
@@ -2147,6 +2152,9 @@ int main(int argc,char **argv) {
     if (argc > 1 && std::string(argv[1]) == "--external-tool-fixture") {
         std::vector<std::string> arguments;
 #ifdef _WIN32
+        // Preserve counted bytes, including LF and embedded NUL, across the pipes.
+        _setmode(_fileno(stdout),_O_BINARY);
+        _setmode(_fileno(stderr),_O_BINARY);
         int count = 0; wchar_t **wide = CommandLineToArgvW(GetCommandLineW(),&count);
         if (!wide) return 3;
         for (int i = 2; i < count; ++i) {
@@ -2185,6 +2193,13 @@ int main(int argc,char **argv) {
     if (report.path && *report.path) std::ofstream(std::string(report.path)+".pid") << wxGetProcessId() << '\n';
 #endif
     if (!wxEntryStart(argc,argv) || !wxTheApp->CallOnInit()) return result;
+#ifdef __WXMSW__
+    // No OnRun() here. wxMSW Yield dispatches native events (including timers)
+    // through the active loop, even when Yield created a temporary loop.
+    {
+    wxEventLoop testLoop;
+    wxEventLoopActivator activate(&testLoop);
+#endif
     result=runTests(argc > 1 && std::string(argv[1]) == "--disk-only",
         argc > 1 && std::string(argv[1]) == "--navigation-only",
         argc > 1 && std::string(argv[1]) == "--native-core-only",
@@ -2230,6 +2245,9 @@ int main(int argc,char **argv) {
                argc > 1 && std::string(argv[1]) == "--run-dialog-only",
                argc > 1 && std::string(argv[1]) == "--six-gaps-only",
                argc > 1 && std::string(argv[1]) == "--additional-parity-only");
+#ifdef __WXMSW__
+    }
+#endif
     wxTheApp->OnExit();
     wxEntryCleanup();
     return result;

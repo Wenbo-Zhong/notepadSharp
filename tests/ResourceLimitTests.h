@@ -38,6 +38,7 @@ inline void runResourceLimitTests(const std::filesystem::path &root) {
     require(loadSettings(path,loaded) && loaded.resources == settings.resources,"resource settings round-trip");
     std::ifstream file(std::filesystem::u8path(path),std::ios::binary);
     const std::string saved((std::istreambuf_iterator<char>(file)),{});
+    file.close(); // Windows needs the destination released for atomic replacement.
     const auto resourceStart = saved.find("\n"+std::to_string(std::size(resourceLimitFields))+"\n");
     require(resourceStart != std::string::npos,"locate start of new preference sections");
     std::vector<std::string> lines; std::istringstream input(saved.substr(0,resourceStart+1));

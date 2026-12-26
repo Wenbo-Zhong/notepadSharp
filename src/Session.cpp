@@ -154,17 +154,29 @@ std::string App::documentText(int doc) {
 bool App::writeState(const std::string &path, bool snapshot, bool portable) {
     if (path.empty())
         return false;
+    std::set<int> fromDisk;
     if (snapshot) {
-        intptr_t total = 0;
+        uint64_t total = 0;
         for (const auto &doc : docs_) {
-            if (!doc.transient)
-                total += sendTo(doc.id, SCI_GETLENGTH);
-            if (total > static_cast<intptr_t>(ResourceLimits::mib(settings_.resources.sessionMetadataMiB)))
+            if (doc.transient) continue;
+            const auto length = static_cast<uint64_t>(sendTo(doc.id,SCI_GETLENGTH));
+            // An automatic checkpoint can refer back to a verified, clean
+            // large file. Portable archives must always contain its bytes.
+            std::error_code ec;
+            if (!portable && (length > ordinaryOpenLimit() || doc.diskSize > ordinaryOpenLimit()) &&
+                !doc.path.empty() && !doc.absentPlaceholder && !doc.modified && !sendTo(doc.id,SCI_GETMODIFY) &&
+                doc.diskKnown && doc.savedDiskHashKnown && !doc.diskChanged && doc.encoding == doc.savedEncoding &&
+                fs::is_regular_file(fs::u8path(doc.path),ec) && !diskChanged(doc) && !diskContentChanged(doc)) {
+                fromDisk.insert(doc.id);
+                continue;
+            }
+            if (length > ResourceLimits::mib(settings_.resources.sessionMetadataMiB)-total)
                 return false;
+            total += length;
         }
     }
     std::ostringstream out;
-    out << "NotepadSharpSession9\n"
+    out << (fromDisk.empty() ? "NotepadSharpSession9\n" : "NotepadSharpSession10\n")
         << fontSize_ << ' ' << fontWeight_ << ' ' << fontItalic_ << ' ' << zoom_ << ' ' << wrap_ << ' '
         << lineNumbers_ << ' ' << whitespace_ << ' ' << eolVisible_ << '\n';
     std::vector<const Doc *> saved;
@@ -176,14 +188,23 @@ bool App::writeState(const std::string &path, bool snapshot, bool portable) {
         if (active() && active()->id == saved[i]->id)
             selected = i;
     out << snapshot << ' ' << saved.size() << ' ' << selected << '\n';
-    for (const auto *doc : saved)
-        out << std::quoted(doc->path) << ' ' << std::quoted(doc->encoding) << ' ' << doc->modified << ' '
+    for (const auto *doc : saved) {
+        const bool byPath = fromDisk.count(doc->id) != 0;
+        std::error_code ec;
+        const auto source = byPath ? fs::absolute(fs::u8path(doc->path),ec).u8string() : doc->path;
+        if (ec || source.size() > 32768) return false;
+        const bool modified = doc->modified || (snapshot && !portable && !doc->absentPlaceholder &&
+                                                 sendTo(doc->id,SCI_GETMODIFY));
+        out << std::quoted(source) << ' ' << std::quoted(doc->encoding) << ' ' << modified << ' '
             << sendTo(doc->id, SCI_GETCURRENTPOS) << ' ' << sendTo(doc->id, SCI_GETEOLMODE) << ' '
             << doc->language << ' ' << std::quoted(doc->customLanguage) << ' '
             << doc->userReadOnly << ' '
             << doc->pinned << ' ' << doc->tabColor << ' '
-            << std::quoted(snapshot ? documentText(doc->id) : std::string()) << ' ' << doc->originalCharset << ' '
-            << std::quoted(doc->bufferName) << ' ' << doc->tabRenamed << '\n';
+            << std::quoted(snapshot && !byPath ? documentText(doc->id) : std::string()) << ' ' << doc->originalCharset << ' '
+            << std::quoted(doc->bufferName) << ' ' << doc->tabRenamed;
+        if (!fromDisk.empty()) out << ' ' << byPath;
+        out << '\n';
+    }
     out << "AutoComplete " << autoComplete_ << '\n';
     out << "RecentFiles " << recentFiles_.size() << '\n';
     for (const auto &path : recentFiles_)
@@ -272,16 +293,16 @@ bool App::readState(const std::string &path, bool confirm) {
     std::getline(in,magic);
     if (magic != "NotepadSharpSession2" && magic != "NotepadSharpSession3" && magic != "NotepadSharpSession4" &&
         magic != "NotepadSharpSession5" && magic != "NotepadSharpSession6" && magic != "NotepadSharpSession7" &&
-        magic != "NotepadSharpSession8" && magic != "NotepadSharpSession9")
+        magic != "NotepadSharpSession8" && magic != "NotepadSharpSession9" && magic != "NotepadSharpSession10")
         return false;
-    const int sessionVersion = magic.back()-'0';
+    const int sessionVersion = magic == "NotepadSharpSession10" ? 10 : magic.back()-'0';
     int fontSize, weight, zoom;
     bool italic, wrap, numbers, whitespace, eolVisible, snapshot;
     size_t count, selected;
     if (!(in >> fontSize >> weight >> italic >> zoom >> wrap >> numbers >> whitespace >> eolVisible >>
           snapshot >> count >> selected) ||
         count > contents.size()/20 || fontSize < 6 || fontSize > 72 || weight < 100 || weight > 800 || zoom < -10 ||
-        zoom > 100 || (count ? selected >= count : selected != 0))
+        zoom > 100 || (count ? selected >= count : selected != 0) || (sessionVersion == 10 && (!snapshot || portable)))
         return false;
     struct Saved {
         std::string path, encoding, text, bufferName;
@@ -295,7 +316,7 @@ bool App::readState(const std::string &path, bool confirm) {
         bool pinned = false;
         int tabColor = -1;
         SessionViews views;
-        bool absentPlaceholder = false, restoreAbsent = false, selected = false;
+        bool absentPlaceholder = false, restoreAbsent = false, selected = false, byPath = false;
     };
     std::vector<Saved> saved;
     const auto metadataBudget = ResourceLimits::mib(settings_.resources.sessionMetadataMiB);
@@ -325,6 +346,12 @@ bool App::readState(const std::string &path, bool confirm) {
         if (item.eol < 0 || item.eol > 2 || item.pos < 0 || !TextEncoding::supported(item.encoding) ||
             item.path.size() > 32768 || item.path.find('\0') != std::string::npos)
             return false;
+        if (sessionVersion == 10) {
+            std::string marker;
+            if (!(in >> marker) || (marker != "0" && marker != "1")) return false;
+            item.byPath = marker == "1";
+            if (item.byPath && (item.modified || !item.text.empty() || !fs::u8path(item.path).is_absolute())) return false;
+        }
         std::string checked, error;
         if (snapshot && !TextEncoding::encodeEditorText(item.text, "UTF-8", checked, error))
             return false;
@@ -439,14 +466,14 @@ bool App::readState(const std::string &path, bool confirm) {
             !readCustomLanguages(in,sessionLanguages,settings_.resources)) return false;
         for (auto &item : saved) {
             intptr_t lines = INTPTR_MAX;
-            if (snapshot) {
+            if (snapshot && !item.byPath) {
                 lines = 1;
                 for (size_t n = 0;n < item.text.size();++n)
                     if (item.text[n] == '\r') { ++lines; if (n+1 < item.text.size() && item.text[n+1] == '\n') ++n; }
                     else if (item.text[n] == '\n') ++lines;
             }
             if (!readSessionViews(in,item.views,settings_.resources,
-                snapshot ? static_cast<intptr_t>(item.text.size()) : INTPTR_MAX,lines) ||
+                snapshot && !item.byPath ? static_cast<intptr_t>(item.text.size()) : INTPTR_MAX,lines) ||
                 (!item.customLanguage.empty() && item.customLanguage != customLanguageTemplateKey &&
                  !customLanguageFor(sessionLanguages,item.path,item.customLanguage))) return false;
         }
@@ -456,7 +483,7 @@ bool App::readState(const std::string &path, bool confirm) {
         if (feature != "AbsentDocuments1" || !(in >> entries) || entries != saved.size()) return false;
         for (auto &item : saved)
             if (!(in >> item.absentPlaceholder) || (item.absentPlaceholder &&
-                (item.path.empty() || item.modified || !item.text.empty()))) return false;
+                (item.path.empty() || item.modified || !item.text.empty() || item.byPath))) return false;
         if (in >> feature) return false;
     }
     if (portable) {
@@ -534,7 +561,7 @@ bool App::readState(const std::string &path, bool confirm) {
     }
     for (auto &item : saved) {
         ec.clear();
-        item.restoreAbsent = !item.path.empty() && (!snapshot || item.absentPlaceholder) &&
+        item.restoreAbsent = !item.path.empty() && (!snapshot || item.absentPlaceholder || item.byPath) &&
             !fs::is_regular_file(fs::u8path(item.path),ec);
     }
     // An absent paged source without a usable recovery has no bytes to page.
@@ -598,7 +625,7 @@ bool App::readState(const std::string &path, bool confirm) {
     for (size_t i = 0; i < saved.size(); ++i) {
         const auto &item = saved[i];
         if (item.restoreAbsent && !keepAbsent) continue;
-        if (item.restoreAbsent || (snapshot && !item.absentPlaceholder)) {
+        if (item.restoreAbsent || (snapshot && !item.absentPlaceholder && !item.byPath)) {
             onCommand(CmdNew);
             auto *doc = active();
             send(SCI_SETREADONLY,0);
@@ -614,8 +641,24 @@ bool App::readState(const std::string &path, bool confirm) {
             const bool modified = !item.restoreAbsent && item.modified;
             const auto collectingUndo = send(SCI_GETUNDOCOLLECTION);
             if (!modified) send(SCI_SETUNDOCOLLECTION,0);
+            send(SCI_SETSTATUS,SC_STATUS_OK);
             send(SCI_ADDTEXT, text.size(), reinterpret_cast<intptr_t>(text.data()));
+            const bool loaded = send(SCI_GETSTATUS) == SC_STATUS_OK && send(SCI_GETLENGTH) == intptr_t(text.size());
             send(SCI_SETUNDOCOLLECTION,collectingUndo);
+            if (!loaded) {
+                // Never let a partial buffer overwrite a file or its recovery snapshot.
+                send(SCI_SETSTATUS,SC_STATUS_OK);
+                send(SCI_CLEARALL);
+                send(SCI_EMPTYUNDOBUFFER);
+                send(SCI_SETSAVEPOINT);
+                doc->path.clear();
+                doc->bufferName = nextUntitledName();
+                doc->tabRenamed = doc->modified = doc->absentPlaceholder = false;
+                applyReadOnly(*doc);
+                if (!confirm) suppressSession_ = true;
+                host_.alert("编辑器未能完整恢复文档，原会话文件已保留。请另存其他修改后重新打开会话。");
+                continue;
+            }
             send(SCI_EMPTYUNDOBUFFER);
             if (!modified)
                 send(SCI_SETSAVEPOINT);
@@ -626,7 +669,7 @@ bool App::readState(const std::string &path, bool confirm) {
         } else {
             if (item.path.empty() || !fs::is_regular_file(fs::u8path(item.path), ec))
                 continue;
-            openPath(item.path);
+            openPath(item.path,false);
             if (!active() || active()->path != item.path) continue;
             if(active()&&active()->path==item.path&&active()->encoding!=item.encoding)
                 reloadEncoded(item.encoding);
@@ -636,7 +679,7 @@ bool App::readState(const std::string &path, bool confirm) {
                 TextEncoding::codecName(active()->encoding).compare(0,4,"UTF-") != 0;
             active()->pinned = item.pinned; active()->tabColor = item.tabColor;
             observeDisk(*active());
-            if (snapshot && !item.absentPlaceholder && !active()->path.empty())
+            if (snapshot && !item.absentPlaceholder && !item.byPath && !active()->path.empty())
                 active()->diskChanged = true;
             active()->language = item.language;
             active()->customLanguage = item.customLanguage == customLanguageTemplateKey ||
@@ -677,7 +720,9 @@ void App::checkpoint() {
     const bool versions = checkpointVersions(error);
     const bool success = snapshot && versions;
     if (!success && !checkpointFailed_)
-        host_.alert("恢复快照或历史版本写入失败：请检查配置目录是否可写，或会话是否超过资源设置的元数据限额。\n"+error);
+        host_.alert(snapshot ? "历史版本写入失败，请检查配置目录和资源限额。\n"+error :
+            "自动恢复快照未更新。请及时保存草稿，检查配置目录是否可写，或调高会话元数据与普通快照限额（当前 "+
+            std::to_string(settings_.resources.sessionMetadataMiB)+" MiB）。\n"+error);
     checkpointFailed_ = !success;
 }
 void App::persistCleanState() {

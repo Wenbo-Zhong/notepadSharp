@@ -34,6 +34,7 @@ inline void runSaveClosePreferencesTests(const std::filesystem::path &temp) {
     std::ifstream inFirst(fs::u8path(first)),inSecond(fs::u8path(second));
     const std::string bytesFirst((std::istreambuf_iterator<char>(inFirst)),{}),
         bytesSecond((std::istreambuf_iterator<char>(inSecond)),{});
+    inFirst.close(); inSecond.close();
     frame.send(firstId,SCI_SETSAVEPOINT,0,0); frame.send(secondId,SCI_SETSAVEPOINT,0,0);
     require(hook.questions == 1 && !hook.unexpected && retained &&
         bytesFirst == "first\n" && bytesSecond == "second\n",

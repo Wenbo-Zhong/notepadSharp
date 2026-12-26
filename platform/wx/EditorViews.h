@@ -74,6 +74,7 @@ public:
             });
         map_->Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent &) { if (active_) active_->SetFocus(); });
         map_->Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent &e) {
+            if (previewingMap_) return;
             const auto position = map_->PositionFromPointClose(e.GetPosition().x, e.GetPosition().y);
             if (position >= 0) {
                 active_->GotoLine(map_->LineFromPosition(position));
@@ -146,7 +147,53 @@ public:
     }
     bool dual() const { return externalSecondary_ || splitter_->IsSplit(); }
     bool horizontal() const { return externalSecondary_ ? externalHorizontal_ : splitter_->GetSplitMode() == wxSPLIT_HORIZONTAL; }
-    void setMap(bool enabled) { map_->Show(enabled); Layout(); updateMap(); }
+    void setMap(bool enabled) { previewMap(nullptr); map_->Show(enabled); Layout(); updateMap(); }
+    void previewMap(EditorViews *source) {
+        // SCI_SETDOCPOINTER holds a document reference. Never retain the
+        // hovered window, which can be closed before the next mouse event.
+        if (!mapShown() || !sharedDocument_ || source == this || (source && !source->sharedDocument_))
+            source = nullptr;
+        if (!source && !previewingMap_) return;
+        auto *view = source ? source->active_ : active_;
+        auto *document = view->GetDocPointer();
+        if (source && map_->GetDocPointer() == document) return;
+        if (!previewingMap_) {
+            mapAnchor_ = map_->send(SCI_GETANCHOR);
+            mapCaret_ = map_->send(SCI_GETCURRENTPOS);
+            mapTop_ = map_->GetFirstVisibleLine();
+            mapLeft_ = map_->send(SCI_GETXOFFSET);
+            mapChanged_ = false;
+        }
+        previewingMap_ = source != nullptr;
+        map_->SetDocPointer(document);
+        // Syntax style IDs belong to the document, their colours to the view.
+        // Only change view-local properties, leaving the shared lexer alone.
+        for (const auto &change : mapStyles_)
+            map_->send(change.message,change.style,change.value);
+        mapStyles_.clear();
+        if (source) {
+            for (unsigned style = 0;style < 256;++style) {
+                const auto copy = [&](unsigned get,unsigned set) {
+                    const auto old = map_->send(get,style);
+                    const auto value = source->map_->send(get,style);
+                    if (old == value) return;
+                    mapStyles_.push_back({set,style,old});
+                    map_->send(set,style,value);
+                };
+                copy(SCI_STYLEGETFORE,SCI_STYLESETFORE);
+                copy(SCI_STYLEGETBACK,SCI_STYLESETBACK);
+                copy(SCI_STYLEGETITALIC,SCI_STYLESETITALIC);
+                copy(SCI_STYLEGETWEIGHT,SCI_STYLESETWEIGHT);
+            }
+            showMapViewport(view);
+        } else if (mapChanged_) {
+            updateMap();
+        } else {
+            map_->send(SCI_SETSEL,mapAnchor_,mapCaret_);
+            map_->SetFirstVisibleLine(mapTop_);
+            map_->send(SCI_SETXOFFSET,mapLeft_);
+        }
+    }
     void setSyncScroll(bool enabled) { setSynchronization(enabled,enabled,sync_.zoom); }
     void setSynchronization(bool vertical,bool horizontal,bool zoom) {
         if (vertical && !sync_.vertical)
@@ -192,6 +239,8 @@ public:
     }
     intptr_t send(unsigned message, uintptr_t w = 0, intptr_t l = 0) {
         if (viewSetting(message)) {
+            // Some settings (e.g. tab width) affect the entire document.
+            if (previewingMap_ && mapSetting(message)) previewMap(nullptr);
             const auto result = primary_->send(message, w, l);
             secondary_->send(message, w, l);
             // The map has its own font size, margins and viewport selection.
@@ -222,6 +271,11 @@ private:
     bool updating_ = false;
     bool managedLineNumbers_ = false,showLineNumbers_ = true,dynamicLineNumbers_ = true;
     bool sharedDocument_ = true;
+    struct MapStyleChange { unsigned message,style; intptr_t value; };
+    std::vector<MapStyleChange> mapStyles_;
+    bool previewingMap_ = false,mapChanged_ = false;
+    intptr_t mapAnchor_ = 0,mapCaret_ = 0,mapLeft_ = 0;
+    int mapTop_ = 0;
     bool externalSecondary_ = false,externalHorizontal_ = false;
     static bool documentEvent(int code) {
         return code == SCN_MODIFIED || code == SCN_SAVEPOINTLEFT || code == SCN_SAVEPOINTREACHED;
@@ -253,6 +307,8 @@ private:
         case SCI_SETCARETLINEFRAME: case SCI_SETENDATLASTLINE: case SCI_SETBACKSPACEUNINDENTS:
         case SCI_SETSELBACK: case SCI_SETEOLMODE: case SCI_INDICSETSTYLE:
         case SCI_SETREPRESENTATION: case SCI_CLEARREPRESENTATION:
+        case SCI_INDICSETALPHA: case SCI_INDICSETOUTLINEALPHA:
+        case SCI_INDICSETHOVERSTYLE: case SCI_INDICSETHOVERFORE:
         case SCI_INDICSETFORE: case SCI_STARTRECORD: case SCI_STOPRECORD: return true;
         default: return false;
         }
@@ -282,8 +338,12 @@ private:
     }
     void updateMap() {
         if (!map_->IsShown()) return;
-        const int first = active_->DocLineFromVisible(active_->GetFirstVisibleLine());
-        const int last = active_->DocLineFromVisible(active_->GetFirstVisibleLine() + active_->LinesOnScreen());
+        if (previewingMap_) { mapChanged_ = true; return; }
+        showMapViewport(active_);
+    }
+    void showMapViewport(EditorBridge *view) {
+        const int first = view->DocLineFromVisible(view->GetFirstVisibleLine());
+        const int last = view->DocLineFromVisible(view->GetFirstVisibleLine() + view->LinesOnScreen());
         map_->SetSelection(map_->PositionFromLine(first), last < 0 ? map_->GetLength() : map_->GetLineEndPosition(last));
         map_->SetFirstVisibleLine(std::max(0, first - map_->LinesOnScreen() / 3));
     }

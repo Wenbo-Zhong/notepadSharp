@@ -108,6 +108,34 @@ public:
         auto *keepAbsent = new wxCheckBox(general,wxID_ANY,"恢复会话时询问是否保留暂时不可访问文件的空白只读标签");
         keepAbsent->SetValue(settings.keepSessionAbsentFileEntries); keepAbsent->SetName("keep_session_absent_files");
         add("会话恢复",keepAbsent); viewChecks_.push_back({keepAbsent,&EditorSettings::keepSessionAbsentFileEntries});
+        for (const auto &entry : {std::tuple<const char *,const char *,const char *,bool EditorSettings::*>{
+            "大文件","超过自动分页阈值时询问打开方式","ask_large_file_mode",&EditorSettings::askLargeFileMode},
+            {"拖入目录","打开目录内的文件","folder_drop_open_files",&EditorSettings::folderDropOpenFiles},
+            {"SQL","反斜杠作为转义字符","sql_backslash_escapes",&EditorSettings::sqlBackslashEscapes}}) {
+            auto *check = new wxCheckBox(general,wxID_ANY,std::get<1>(entry));
+            check->SetName(std::get<2>(entry)); check->SetValue(settings.*std::get<3>(entry));
+            add(std::get<0>(entry),check); viewChecks_.push_back({check,std::get<3>(entry)});
+        }
+        const auto modeChoice = [&](const char *label,const char *name,int EditorSettings::*member,
+                                    std::initializer_list<const char *> items) {
+            auto *mode = new wxChoice(general,wxID_ANY);
+            for (const auto *item : items) mode->Append(item);
+            mode->SetName(name); mode->SetSelection(settings.*member);
+            add(label,mode); viewChoices_.push_back({mode,member});
+        };
+#ifdef _WIN32
+        modeChoice("启动方式","multi_instance_mode",&EditorSettings::multiInstanceMode,
+            {"复用现有窗口","会话文件使用新窗口","总是使用新窗口"});
+#if wxUSE_TASKBARICON
+        modeChoice("系统托盘","tray_mode",&EditorSettings::trayMode,
+            {"关闭","最小化时收起","关闭窗口时收起","最小化或关闭窗口时收起"});
+#endif
+#endif
+        modeChoice("检查更新","update_mode",&EditorSettings::updateMode,
+            {"仅手动检查","启动时检查","退出时检查"});
+        auto *days = new wxSpinCtrl(general,wxID_ANY);
+        days->SetName("update_interval_days"); days->SetRange(0,36500); days->SetValue(settings.updateIntervalDays);
+        add("更新检查间隔（天，0 表示每次）",days); viewNumbers_.push_back({days,&EditorSettings::updateIntervalDays});
         auto *detection = new wxChoice(general,wxID_ANY);
         for (const auto *label : {"关闭","全部打开的文件","两侧视图当前显示的文件"}) detection->Append(label);
         detection->SetSelection(settings.fileDetectionScope); detection->SetName("file_detection_scope");
@@ -379,6 +407,7 @@ public:
             {"全部保存前显示确认","save_all_confirm",&EditorSettings::saveAllConfirm},
             {"标签自动排列为多行","tab_multiline",&EditorSettings::tabMultiLine},
             {"悬停在非活动标签上时预览文档","doc_peek_on_tab",&EditorSettings::docPeekOnTab},
+            {"悬停在非活动标签上时在文档地图中预览","doc_peek_on_map",&EditorSettings::docPeekOnMap},
             {"缩小标签字体与高度","tab_reduced",&EditorSettings::tabReduced},
             {"非活动标签也显示按钮","tab_inactive_buttons",&EditorSettings::tabInactiveButtons},
             {"显示固定按钮","tab_pin_button",&EditorSettings::tabPinButton},
@@ -721,6 +750,8 @@ public:
         for (const auto &check : viewChecks_) s.*(check.second) = check.first->GetValue();
         for (const auto &number : viewNumbers_) s.*(number.second) = number.first->GetValue();
         for (const auto &choice : viewChoices_) s.*(choice.second) = choice.first->GetSelection();
+        if (s.updateIntervalDays != settings_.updateIntervalDays || s.updateMode != settings_.updateMode)
+            s.nextUpdateDate = 0;
         for (const auto &entry : extraTexts_) s.*(entry.second) = std::string(entry.first->GetValue().utf8_string());
         for (const auto &[control,member] : delimiterTexts_) {
             const auto value = control->GetValue();
@@ -797,6 +828,8 @@ private:
         }
         const std::tuple<bool EditorSettings::*,const char *,int> checks[] = {
             {&EditorSettings::shortTitleBar,"MISC",6331},{&EditorSettings::docPeekOnTab,"MISC",6345},
+            {&EditorSettings::docPeekOnMap,"MISC",6346},{&EditorSettings::sqlBackslashEscapes,"MISC",6335},
+            {&EditorSettings::folderDropOpenFiles,"OpenSaveDir",6431},
             {&EditorSettings::keepSessionAbsentFileEntries,"Backup",6825},
             {&EditorSettings::snapshotMode,"Backup",6818},
             {&EditorSettings::fileAutoReload,"MISC",6313},{&EditorSettings::fileReloadGoEnd,"MISC",6325},

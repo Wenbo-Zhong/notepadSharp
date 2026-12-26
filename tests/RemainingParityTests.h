@@ -175,7 +175,7 @@ inline void runRemainingParityTests(const std::filesystem::path &root,wxWindow *
         require(host.text().substr(3) == " 12中😀","random case changes letters only");
         host.text("abc"); host.sci(SCI_GOTOPOS,1); app.onCommand(CmdProperCaseForce);
         require(host.text() == "abc","case conversion without selection is unchanged");
-        const auto path = root/"original-comments.cpp"; { std::ofstream out(path); out << "// one\n two\n\nthree\n"; }
+        const auto path = root/"original-comments.cpp"; { std::ofstream out(path,std::ios::binary); out << "// one\n two\n\nthree\n"; }
         app.openPath(path.u8string());
         require(host.text() == "// one\n two\n\nthree\n","open language comment fixture");
         host.sci(SCI_SETSEL,0,host.sci(SCI_GETLENGTH)); app.onCommand(CmdToggleComment);
@@ -347,7 +347,7 @@ inline void runRemainingParityTests(const std::filesystem::path &root,wxWindow *
 
     const auto macroPath = root/"original-macro.txt";
     const std::string macroInput = "a1\n"+std::string(70000,' ')+"\nb2\n";
-    { std::ofstream out(macroPath); out << macroInput; }
+    { std::ofstream out(macroPath,std::ios::binary); out << macroInput; }
     DiskEditorFrame macro(parent,macroPath.u8string(),(root/"original-macro-cache").u8string(),false,false,0,1,&app);
     macro.Show(); await(macro);
     require(macro.setMacro(imported[1].steps),"original search macro loads into paged editor");
@@ -370,7 +370,7 @@ inline void runRemainingParityTests(const std::filesystem::path &root,wxWindow *
     source += "remote(\n";
     for (int i = 0;i < 700;++i) source += std::string(999,' ')+'\n';
     source += "1,\nparity";
-    { std::ofstream out(completionPath); out << source; }
+    { std::ofstream out(completionPath,std::ios::binary); out << source; }
     DiskEditorFrame complete(parent,completionPath.u8string(),(root/"distant-completion-cache").u8string(),false,false,0,1,&app);
     complete.Show(); await(complete);
     for (auto *child : complete.GetChildren()) if (auto *box = dynamic_cast<wxCheckBox *>(child))

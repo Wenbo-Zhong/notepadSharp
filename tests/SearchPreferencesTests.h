@@ -1,5 +1,7 @@
 #pragma once
 #include "SearchPreferences.h"
+#include "SearchWindowPosition.h"
+#include <wx/display.h>
 
 inline void runSearchPreferencesTests(const std::filesystem::path &temp) {
     std::fprintf(stderr,"[search-preferences] original configuration and character thresholds\n");
@@ -356,6 +358,84 @@ inline void runSearchPreferencesTests(const std::filesystem::path &temp) {
             SearchFrame expanded(nullptr);
             expanded.ConfigureHistory(state.u8string(),false);
             require(expanded.FindWindow("search_syntax")->IsShown(),"expanded mode also persists");
+        }
+    }
+    {
+        std::fprintf(stderr,"[search-preferences] FindWindowPosition and search field keys\n");
+        using namespace SearchWindowPosition;
+        const std::vector<wxRect> screens{{0,40,1600,900},{-1280,0,1280,800}};
+        const wxSize minimum(700,300);
+        require(viewable(fromEdges(-1200,50,-300,660),minimum,32,screens) == wxRect(-1200,50,900,300),
+            "negative monitor coordinates and width survive while current content determines height");
+        require(viewable(fromEdges(-3000,200,-2200,500),minimum,32,screens) == wxRect(-1040,250,800,300),
+            "disconnected display uses the nearest work area");
+        require(viewable(fromEdges(250,20,1050,400),minimum,32,screens) == wxRect(400,340,800,300),
+            "title hidden behind the top taskbar is recentered");
+        require(viewable(fromEdges(-90,100,120,400),minimum,32,screens).width == minimum.x &&
+            viewable(fromEdges(7000,0,14000,400),minimum,32,screens) == wxRect(0,340,1600,300),
+            "width is bounded by the current controls and work area");
+        require(fromEdges(INT32_MIN,0,INT32_MAX,200).IsEmpty() && fromEdges(5,30,4,120).IsEmpty() &&
+            fromEdges(0,0,0,0).IsEmpty(),"reject overflowing, reversed and default window rectangles");
+        const auto state = root/"find-position";
+        fs::create_directories(state);
+        const auto imported = (state/"config.xml").u8string();
+        require(writeFileAtomic(imported,R"XML(<NotepadPlus><GUIConfigs>
+            <GUIConfig name="FindWindowPosition" left="-40000" top="0" right="-39000" bottom="610" isLessModeOn="yes"/>
+        </GUIConfigs></NotepadPlus>)XML",error),"create original find window configuration");
+        EditorSettings prefs;
+        require(readNppConfiguration(imported,prefs,error) && prefs.findWindowImported && prefs.findWindowLessMode &&
+            prefs.findWindowLeft == -40000 && prefs.findWindowRight == -39000 && prefs.findWindowBottom == 610,
+            "import original signed find window coordinates and compact mode");
+        const auto layoutPath = (state/"search-layout.ini").u8string();
+        std::string persistedLayout;
+        wxRect saved;
+        {
+            SearchFrame frame(nullptr);
+            frame.ConfigureLanguage(prefs); frame.ConfigureHistory(state.u8string(),true);
+            FindRequest query; query.find = "needle";
+            std::vector<FindAction> actions;
+            frame.ShowFor(query,true,[&](const FindRequest &q) { actions.push_back(q.action); });
+            require(!frame.FindWindow("search_syntax")->IsShown() &&
+                wxDisplay::GetFromWindow(&frame) != wxNOT_FOUND,"imported off-screen window reappears in compact mode");
+            auto *field = dynamic_cast<wxComboBox *>(frame.FindWindow("search_find"));
+            require(field,"find history combo box");
+            auto key = [&](int code,bool shift = false) {
+                wxKeyEvent event(wxEVT_CHAR_HOOK); event.m_keyCode = code; event.SetShiftDown(shift);
+                event.SetEventObject(field); field->GetEventHandler()->ProcessEvent(event);
+            };
+            key(WXK_RETURN); key(WXK_NUMPAD_ENTER,true);
+            require(actions == std::vector<FindAction>{FindAction::Next,FindAction::Previous} &&
+                frame.history().directionDown,"Enter and Shift+Enter use opposite directions without changing preferences");
+            auto h = frame.history(); h.find = {"first","second","third"}; frame.SetHistory(h);
+            field->SetSelection(1);
+            wxCommandEvent opened(wxEVT_COMBOBOX_DROPDOWN,field->GetId());
+            opened.SetEventObject(field); field->GetEventHandler()->ProcessEvent(opened);
+            key(WXK_DELETE);
+            require(frame.history().find == std::vector<std::string>{"first","third"} && field->GetCount() == 2 &&
+                field->GetValue() == "third" && actions.size() == 2,"Delete removes only the highlighted dropdown entry");
+            wxCommandEvent closed(wxEVT_COMBOBOX_CLOSEUP,field->GetId());
+            closed.SetEventObject(field); field->GetEventHandler()->ProcessEvent(closed);
+            h = frame.history(); h.syntax = 2; h.regexBackward = false; frame.SetHistory(h);
+            key(WXK_RETURN,true);
+            require(actions.size() == 2,"Shift+Enter respects reverse regular expression restrictions");
+            const auto area = wxDisplay(&frame).GetClientArea();
+            frame.Move(area.GetPosition()+wxPoint(15,12)); saved = frame.GetRect(); frame.Hide();
+            require(readFileBounded(layoutPath,128,persistedLayout,error),"closing search saves local layout");
+        }
+        {
+            SearchFrame reopened(nullptr);
+            reopened.ConfigureLanguage(prefs); reopened.ConfigureHistory(state.u8string(),false);
+            require(reopened.history().find == std::vector<std::string>{"first","third"},
+                "single history deletion persists on restart");
+            reopened.ShowFor(FindRequest{},true,{});
+#ifdef __WXMSW__
+            require(reopened.GetPosition() == saved.GetPosition() && reopened.GetSize().x == saved.width,
+                "local position and width take priority over the imported preset on restart");
+#endif
+            reopened.Move(saved.GetPosition()+wxPoint(10,10)); reopened.Hide();
+            std::string unchanged;
+            require(readFileBounded(layoutPath,128,unchanged,error) && unchanged == persistedLayout,
+                "read-only process leaves saved position untouched");
         }
     }
     {

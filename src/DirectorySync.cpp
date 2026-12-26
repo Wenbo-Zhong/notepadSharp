@@ -10,6 +10,15 @@
 #include <sstream>
 #include <stdexcept>
 #include <random>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 namespace {
@@ -122,6 +131,24 @@ void copyTree(const fs::path &from,const fs::path &to,const DirectorySyncTree &t
         else { fs::create_directories(dest.parent_path()); copyFile(from/fs::u8path(name),dest,node,progress); }
     }
 }
+void copyDirectoryTime(const fs::path &from,const fs::path &to) {
+#ifdef _WIN32
+    // MinGW's last_write_time setter opens the path as a file, which fails for directories.
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(from.c_str(),GetFileExInfoStandard,&data))
+        throw fs::filesystem_error("read directory time",from,{static_cast<int>(GetLastError()),std::system_category()});
+    HANDLE dir = CreateFileW(to.c_str(),FILE_WRITE_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if (dir == INVALID_HANDLE_VALUE)
+        throw fs::filesystem_error("open directory for timestamp",to,{static_cast<int>(GetLastError()),std::system_category()});
+    const auto error = SetFileTime(dir,nullptr,nullptr,&data.ftLastWriteTime) ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(dir);
+    if (error != ERROR_SUCCESS)
+        throw fs::filesystem_error("set directory time",to,{static_cast<int>(error),std::system_category()});
+#else
+    fs::last_write_time(to,fs::last_write_time(from));
+#endif
+}
 void directoryMetadata(const DirectorySyncPlan &plan,bool left,const fs::path &to,const DirectorySyncTree &tree) {
     for (auto i = tree.rbegin();i != tree.rend();++i) if (i->second.kind == DirectorySyncKind::Directory) {
         auto source = fs::u8path(left ? plan.sourceRoot : plan.targetRoot);
@@ -129,10 +156,11 @@ void directoryMetadata(const DirectorySyncPlan &plan,bool left,const fs::path &t
             if (under(i->first,item.relative) && item.choice == (left ? DirectorySyncChoice::Right : DirectorySyncChoice::Left)) {
                 source = fs::u8path(left ? plan.targetRoot : plan.sourceRoot); break;
             }
-        const auto a = source/fs::u8path(i->first),b = to/fs::u8path(i->first);
+        const auto a = i->first.empty() ? source : source/fs::u8path(i->first);
+        const auto b = i->first.empty() ? to : to/fs::u8path(i->first);
         std::error_code ec;
         if (fs::is_directory(fs::symlink_status(a,ec))) {
-            fs::last_write_time(b,fs::last_write_time(a)); fs::permissions(b,fs::status(a).permissions());
+            copyDirectoryTime(a,b); fs::permissions(b,fs::status(a).permissions());
         }
     }
 }

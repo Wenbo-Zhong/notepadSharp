@@ -1,7 +1,17 @@
 #pragma once
+#include <wx/choicdlg.h>
+#include <wx/modalhook.h>
+#include "FileAssociationTests.h"
+#include "UpdateScheduleTests.h"
+#include "SessionLargeSnapshotTests.h"
+#include "VisualDecorations.h"
+#ifdef _WIN32
+#include "InstancePolicyTests.h"
+#endif
 
 inline void runFileDetectionTests(const std::filesystem::path &temp) {
     const auto root = temp/"file-detection"; std::filesystem::create_directories(root);
+    runLargeSnapshotTests(root);
     std::string error;
     const auto first = (root/"first.txt").u8string(),second = (root/"second.txt").u8string();
     const auto write = [&](const std::string &path,const std::string &text) {
@@ -23,6 +33,84 @@ inline void runFileDetectionTests(const std::filesystem::path &temp) {
             !host.savePathQuestions && !host.overwriteQuestions && app.activeDocument() == selected &&
             host.text() == "untitled","periodic save leaves external changes and untitled documents alone");
     }
+    {
+        struct RejectInsertion : TestHost {
+            bool reject = true;
+            intptr_t send(int doc,unsigned msg,uintptr_t w,intptr_t l) override {
+                if (reject && msg == SCI_ADDTEXT && w) {
+                    reject = false;
+                    return TestHost::send(doc,SCI_SETSTATUS,SC_STATUS_BADALLOC,0);
+                }
+                return TestHost::send(doc,msg,w,l);
+            }
+        } host;
+        const auto path = (root/"reject-insertion.txt").u8string();
+        write(path,"previous");
+        App app(host); host.observer = &app; app.start();
+        app.openPath(path);
+        require(!host.lastAlert.empty() && app.documents().size() == 1 && app.documents()[0].path.empty() &&
+            host.text().empty() && app.recentFiles().empty(),"failed insert never binds the partial editor to the source file");
+        host.lastAlert.clear();
+        app.openPath(path);
+        host.sci(SCI_GOTOPOS,3);
+        write(path,"reloaded");
+        host.reject = true;
+        app.onCommand(CmdReload);
+        require(!host.lastAlert.empty() && host.text() == "previous" && !app.documents()[0].modified &&
+            !host.sci(SCI_GETREADONLY),"failed reload restores previous text and state even at equal size");
+        host.lastAlert.clear();
+        app.onCommand(CmdReload);
+        require(host.text() == "reloaded" && !host.sci(SCI_CANUNDO),"successful retry clears old undo");
+        std::filesystem::resize_file(std::filesystem::u8path(path),App::fullTextLimit+1);
+        app.onCommand(CmdReload);
+        require(host.lastAlert.find("128 MiB") != std::string::npos && host.text() == "reloaded",
+            "external growth past whole-text limit cannot replace the open buffer");
+    }
+    {
+        const std::string text = "HTTPS://abc.test/a(b)"+std::string(10000,')')+" FooBar/name";
+        const auto urls = clickableUrls(text,"fooBar/");
+        require(urls.size() == 2 && text.substr(urls[0].begin,urls[0].end-urls[0].begin) == "HTTPS://abc.test/a(b)" &&
+            text.substr(urls[1].begin) == "FooBar/name" && clickableUrls("FooBar/name","foobar/").size() == 1,
+            "long punctuation tails keep balanced URLs and custom prefixes without a colon");
+    }
+    {
+        // A timing threshold would depend on the machine. Check the scroll
+        // requests that used to force layout before the first paint instead.
+        struct LayoutHost : TestHost {
+            int scrolls = 0;
+            intptr_t send(int doc,unsigned msg,uintptr_t w,intptr_t l) override {
+                if (msg == SCI_GOTOPOS || msg == SCI_SCROLLCARET) ++scrolls;
+                return TestHost::send(doc,msg,w,l);
+            }
+        } host;
+        App app(host); host.observer = &app; app.start();
+        const auto path = (root/"long-line.txt").u8string();
+        std::string line;
+        for (int i = 0;i < 4096;++i) line += std::string(88,'a') + "中😀\\n";
+        write(path,line);
+        host.scrolls = 0;
+        app.openPath(path);
+        app.gotoLine(1,1);
+        require(!host.scrolls && host.sci(SCI_GETCURRENTPOS) == 0 && host.sci(SCI_GETLINECOUNT) == 1 &&
+            host.text() == line,"opening at the origin avoids pre-paint caret scrolling without truncating text");
+        app.gotoLine(1,91);
+        require(host.sci(SCI_GETCURRENTPOS) == 95 && host.scrolls == 1,
+            "explicit Unicode column navigation ensures visibility once");
+        host.sci(SCI_SETXOFFSET,100);
+        app.gotoLine(1,1);
+        require(host.sci(SCI_GETXOFFSET) == 0 && host.sci(SCI_GETCURRENTPOS) == 0 && host.scrolls == 2,
+            "a scrolled long line still returns to the visible origin");
+        const auto threads = host.sci(SCI_GETLAYOUTTHREADS);
+        require(threads >= 1 && threads <= 4,"bounded parallel layout");
+        for (const auto &encoding : {"UTF-8","UTF-8 BOM","UTF-16 LE","UTF-16 BE"}) {
+            std::string bytes,decoded,detected;
+            require(TextEncoding::encode(line,encoding,bytes,error) &&
+                TextEncoding::decode(bytes,decoded,detected,error) && decoded == line && detected == encoding,
+                "long Unicode line round trips through scalar validation and encoding");
+            require(!TextEncoding::encode(line+"\xf0\x80\x80\x80",encoding,bytes,error) && bytes.empty(),
+                "invalid scalar after long text cannot publish partial bytes");
+        }
+    }
     write(first,"first original"); write(second,"second original");
     {
         TestHost host; App app(host); host.observer = &app; app.start();
@@ -35,6 +123,148 @@ inline void runFileDetectionTests(const std::filesystem::path &temp) {
     write(pagePath,std::string(1024*1024+1,'a'));
     require(!needsDiskDocument(pagePath) && needsDiskDocument(pagePath,ResourceLimits::mib(1)),
         "user paging threshold may be lower than the hard ordinary editor limit");
+    {
+#ifdef _WIN32
+        runFileAssociationTests();
+        runInstancePolicyTests();
+#endif
+        runUpdateScheduleTests();
+        std::fprintf(stderr,"[file-detection] open modes and folder drop\n");
+        MainFrame frame((root/"open-modes-state").u8string(),false); frame.Show();
+#ifdef _WIN32
+        require(frame.MenuBar()->FindItem(CmdFileAssociations),"Windows association dialog is reachable");
+#endif
+        auto prefs = frame.app_.settings();
+        require(!prefs.askLargeFileMode && !prefs.folderDropOpenFiles,"automatic paging and workspace defaults");
+        const auto xml = (root/"other-settings.xml").u8string();
+        write(xml,R"(<NotepadPlus><GUIConfigs><GUIConfig name="MISC" isFolderDroppedOpenFiles="yes" backSlashIsEscapeCharacterForSql="no"/></GUIConfigs></NotepadPlus>)");
+        NppImportReport report;
+        require(readNppConfiguration(xml,prefs,error,nullptr,&report) && report.omitted.empty() &&
+            prefs.folderDropOpenFiles && !prefs.sqlBackslashEscapes,"import folder drops and SQL escape preference");
+        prefs.resources.ordinaryOpenMiB = 1;
+        prefs.askLargeFileMode = true;
+        const auto config = (root/"open-modes.settings").u8string();
+        EditorSettings roundTrip;
+        require(saveSettings(config,prefs) && loadSettings(config,roundTrip) && roundTrip.askLargeFileMode &&
+            roundTrip.folderDropOpenFiles && !roundTrip.sqlBackslashEscapes && frame.app_.setSettings(roundTrip),
+            "persist and apply open modes");
+        auto sql = frame.app_.syntaxForPath("test.sql");
+        require(std::count(sql.properties.begin(),sql.properties.end(),
+            std::make_pair(std::string("sql.backslash.escapes"),std::string("0"))) == 1,"SQL lexer sees the escape policy");
+        const auto directory = root/"drop"; std::filesystem::create_directories(directory/"nested");
+        write((directory/"f1.txt").u8string(),"first"); write((directory/"f2.txt").u8string(),"second");
+        write((directory/"nested"/"ignored.txt").u8string(),"nested");
+        wxArrayString paths; paths.Add(wxString::FromUTF8(directory.u8string()));
+        require(frame.OpenDroppedFiles(paths) && frame.app_.documents().size() == 2,
+            "drop opens only the immediate files in the directory");
+        prefs.folderDropOpenFiles = false;
+        require(frame.app_.setSettings(prefs) && frame.OpenDroppedFiles(paths) &&
+            frame.workspace_->workspace().searchRoots().size() == 1 && frame.app_.documents().size() == 2,
+            "workspace mode adds a root without opening files");
+        struct ModeHook : wxModalDialogHook {
+            int selection = -1,count = 0;
+            int Enter(wxDialog *dialog) override {
+                auto *choice = dynamic_cast<wxSingleChoiceDialog *>(dialog);
+                if (!choice || choice->GetTitle() != "选择大文件打开方式") return wxID_CANCEL;
+                ++count;
+                if (selection < 0) return wxID_CANCEL;
+                choice->SetSelection(selection); return wxID_OK;
+            }
+        } hook;
+        hook.Register();
+        const auto recent = frame.app_.recentFiles();
+        frame.OpenInput(pagePath);
+        require(hook.count == 1 && frame.app_.recentFiles() == recent && !frame.ActiveDisk() &&
+            frame.app_.documents().size() == 2,"cancelling a large file never affects history or tabs");
+        for (int mode : {0,1,2}) {
+            hook.selection = mode;
+            const auto path = (root/("mode-"+std::to_string(mode)+".txt")).u8string();
+            write(path,std::string(1024*1024+1,'b'));
+            frame.OpenInput(path);
+            auto *disk = frame.ActiveDisk(); require(disk,"large file opens paged"); awaitDiskEditorFrame(*disk);
+            require(disk->userReadOnly() == (mode == 1) && disk->binaryMode() == (mode == 2),
+                "selected paged, read-only and hex modes are distinct");
+            frame.OpenInput(path);
+            require(frame.ActiveDisk() == disk && hook.count == mode+2,"reopening a tab bypasses the large file question");
+        }
+        hook.selection = 3;
+        frame.OpenInput(pagePath);
+        require(!frame.ActiveDisk() && frame.CurrentFilePath() == pagePath && hook.count == 5,
+            "whole-file selection bypasses the custom threshold");
+        const auto reopen = (root/"mode-restore.txt").u8string();
+        write(reopen,std::string(1024*1024+1,'c'));
+        frame.app_.openPath(reopen,false);
+        require(hook.count == 5 && frame.ActiveDisk(),"recovery does not ask interactive questions");
+        awaitDiskEditorFrame(*frame.ActiveDisk());
+        hook.Unregister();
+    }
+    {
+        std::fprintf(stderr,"[file-detection] startup preferences and local update schedule\n");
+        const auto directory = root/"launch-state";
+        const auto config = (directory/"settings.nsp").u8string();
+        const auto xml = (root/"launch.xml").u8string();
+        write(xml,R"XML(<NotepadPlus><GUIConfigs>
+            <GUIConfig name="TrayIcon">3</GUIConfig>
+            <GUIConfig name="multiInst" setting="2"/>
+            <GUIConfig name="noUpdate" autoUpdateMode="1" intervalDays="-15" nextUpdateDate="20240228">yes</GUIConfig>
+            </GUIConfigs></NotepadPlus>)XML");
+        EditorSettings prefs;
+        require(!prefs.updateMode && !prefs.trayMode && !prefs.multiInstanceMode,"launch features are opt-in");
+        NppImportReport report;
+        require(readNppConfiguration(xml,prefs,error,nullptr,&report) && report.omitted.empty() &&
+            prefs.trayMode == 3 && prefs.multiInstanceMode == 2 && prefs.updateMode == 1 &&
+            prefs.updateIntervalDays == 15 && prefs.nextUpdateDate == 20240228,
+            "original noUpdate mode supersedes legacy text and imports tray and multi-instance modes");
+        MainFrame frame(directory.u8string(),false); frame.Show();
+        SettingsDialog dialog(&frame,prefs,{});
+        auto *mode = dynamic_cast<wxChoice *>(dialog.FindWindow("update_mode"));
+        auto *interval = dynamic_cast<wxSpinCtrl *>(dialog.FindWindow("update_interval_days"));
+        require(mode && mode->GetSelection() == 1 && interval && interval->GetValue() == 15,
+            "check interval and update mode reach preferences");
+        interval->SetValue(7);
+        require(dialog.result().nextUpdateDate == 0,"changing the interval clears the stale due date");
+#ifdef _WIN32
+        auto *windows = dynamic_cast<wxChoice *>(dialog.FindWindow("multi_instance_mode"));
+        require(windows && windows->GetSelection() == 2,"multi-instance preference available on Windows");
+#if wxUSE_TASKBARICON
+        auto *tray = dynamic_cast<wxChoice *>(dialog.FindWindow("tray_mode"));
+        require(tray && tray->GetSelection() == 3,"all tray choices are represented");
+#endif
+#endif
+        // Inject a manifest-only transport. This test must never contact a release server.
+        int calls = 0;
+        bool fail = false;
+        frame.updateTransport_ = [&](const std::string &url,const std::string &,uint64_t,
+                                     const FileByteSink &sink,DiskDocument::Progress &,std::string &failure) {
+            ++calls;
+            if (fail || url != UpdateClient::Manifest) { failure = "offline"; return false; }
+            const std::string sample = R"(<NotepadSharpUpdate version="0.0.0"/>)";
+            return sink(sample.data(),sample.size());
+        };
+        require(frame.app_.setSettings(prefs),"enable scheduled manifest checks");
+        frame.CheckUpdates(UpdateSchedule::Exit);
+        require(!calls,"exit skips startup-only checks");
+        frame.ApplyStartup(StartupOptions{});
+        wxTimerEvent tick(frame.backgroundTimer_); frame.OnTimer(tick); frame.OnTimer(tick);
+        EditorSettings persisted;
+        require(calls == 1 && loadSettings(config,persisted) && persisted.nextUpdateDate > 20240228 &&
+            persisted.multiInstanceMode == 2 && persisted.trayMode == 3 && persisted.updateMode == 1,
+            "startup timer checks once, stores its next day and preserves instance options");
+        frame.CheckUpdates(UpdateSchedule::Startup);
+        require(calls == 1,"an early check does not fetch");
+        prefs.updateMode = 2; prefs.nextUpdateDate = 0; prefs.trayMode = 0;
+        require(frame.app_.setSettings(prefs),"switch to exit mode");
+        frame.automaticRun_ = true; frame.CheckUpdates(UpdateSchedule::Exit);
+        require(calls == 1,"headless print and export never fetch updates");
+        frame.automaticRun_ = false; fail = true;
+        frame.CheckUpdates(UpdateSchedule::Exit);
+        require(calls == 2 && frame.app_.settings().nextUpdateDate == 0,"failed checks leave the schedule due");
+        fail = false; frame.CheckUpdates(UpdateSchedule::Exit);
+        require(calls == 3 && frame.app_.settings().nextUpdateDate > 0,"exit mode checks a due release");
+        prefs.updateMode = 0;
+        require(frame.app_.setSettings(prefs),"restore manual-only updates");
+        frame.updateTransport_ = {};
+    }
     EditorSettings settings;
     require(settings.fileDetectionScope == 2 && !settings.fileAutoReload && !settings.fileReloadGoEnd,
         "file detection starts with original current-files and confirmation defaults");

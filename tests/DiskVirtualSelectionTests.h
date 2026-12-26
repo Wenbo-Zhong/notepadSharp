@@ -171,7 +171,14 @@ void runDiskVirtualSelectionTests(const std::filesystem::path &root,wxWindow *pa
         const std::string original = "abcd\nx\n12345\n\nlast\n";
         require(writeFileAtomic(path,original,error),"write rectangle paste source");
         DiskEditorFrame frame(parent,path,(root/"rectangle-paste-cache").u8string()); frame.Show(); await(frame);
-        frame.editor()->send(SCI_STYLESETFONT,STYLE_DEFAULT,reinterpret_cast<intptr_t>("Courier"));
+        // DirectWrite substitutes a proportional face for legacy raster Courier.
+        // The fixed-column paste below requires equal advances for letters and spaces.
+#ifdef __WXMSW__
+        constexpr auto columnFont = "Consolas";
+#else
+        constexpr auto columnFont = "Courier";
+#endif
+        frame.editor()->send(SCI_STYLESETFONT,STYLE_DEFAULT,reinterpret_cast<intptr_t>(columnFont));
         frame.editor()->send(SCI_STYLESETSIZE,STYLE_DEFAULT,12); frame.editor()->send(SCI_STYLECLEARALL);
         frame.setSelection(2,2);
         require(wxTheClipboard->Open(),"open rectangular clipboard payload");

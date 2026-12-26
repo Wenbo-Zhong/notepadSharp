@@ -61,7 +61,7 @@ inline void runDiskCommandTests(const std::filesystem::path &root,wxWindow *pare
     require(!frame.hasUnsavedChanges(),"redo to the paged savepoint clears the editor dirty state");
 
     const auto draftPath = root/"large-draft.txt";
-    { std::ofstream out(draftPath); out << "draft\n"; }
+    { std::ofstream out(draftPath,std::ios::binary); out << "draft\n"; }
     DiskEditorFrame draft(parent,draftPath.u8string(),(root/"draft-cache").u8string());
     draft.Show(); await(draft);
     const std::string inserted(700000,'q');
@@ -76,7 +76,7 @@ inline void runDiskCommandTests(const std::filesystem::path &root,wxWindow *pare
     require(draft.editor()->GetText() == "draft\n","large page draft is one complete undo action");
 
     const auto queuePath = root/"deep-input-queue.txt";
-    { std::ofstream out(queuePath); out << "word word\n"; }
+    { std::ofstream out(queuePath,std::ios::binary); out << "word word\n"; }
     DiskEditorFrame queued(parent,queuePath.u8string(),(root/"queue-cache").u8string());
     queued.Show(); await(queued);
     queued.setSelection(0,4); queued.occurrenceCommand(CmdSelectAllOccurrences); await(queued);

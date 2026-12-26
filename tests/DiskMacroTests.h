@@ -134,7 +134,7 @@ void runDiskMacroTests(const std::filesystem::path &root,wxWindow *parent,Wait a
         h.text(initial.c_str()); require(app.runNamedMacro("跨页替换") &&
             h.text() == "first\n"+std::string(70000,'x')+"\nlast\n","restarted paged macro remains executable normally");
 
-        const auto local = root/"macro-local.txt"; std::ofstream(local) << "z  \na  \n";
+        const auto local = root/"macro-local.txt"; std::ofstream(local,std::ios::binary) << "z  \na  \n";
         DiskEditorFrame frame(parent,local.u8string(),(root/"macro-local-cache").u8string(),false,false,0,1,&app);
         frame.Show(); await(frame);
         MacroStep trim; trim.kind = 1; trim.message = CmdTrimTrailing;

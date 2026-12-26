@@ -222,9 +222,17 @@ inline void runPreferencesParityTests(const std::filesystem::path &temp) {
     require(splitter && splitter->IsSplit() && splitter->GetSplitMode() == wxSPLIT_HORIZONTAL,
         "migrated splitter orientation drives real document groups");
     const auto settingsFile = fs::path(frame.stateDirectory())/"settings.nsp";
-    std::ifstream in(settingsFile); const std::string before((std::istreambuf_iterator<char>(in)),{});
+    // Release the read handle before each import so Windows can replace settings.nsp.
+    const auto readSettingsBytes = [&] {
+        std::ifstream in(settingsFile,std::ios::binary);
+        require(in.is_open(),"open persisted settings for comparison");
+        const std::string bytes((std::istreambuf_iterator<char>(in)),{});
+        require(!in.bad(),"read persisted settings for comparison");
+        return bytes;
+    };
+    const auto before = readSettingsBytes();
     require(!frame.importNppConfiguration(broken,report,error),"graphical import rejects malformed preferences");
-    std::ifstream afterFile(settingsFile); const std::string after((std::istreambuf_iterator<char>(afterFile)),{});
+    const auto after = readSettingsBytes();
     require(before == after && frame.app_.settings().caretWidth == 3,"failed GUI import preserves persisted settings");
     const auto shortcutFile = write("encoding-shortcut.xml",R"XML(<NotepadPlus><InternalCommands>
         <Shortcut id="45020" Ctrl="yes" Alt="yes" Shift="no" Key="123"/>
@@ -395,7 +403,9 @@ inline void runPreferencesParityTests(const std::filesystem::path &temp) {
         preferences.lineNumberDynamicWidth = false;
         require(margins.app_.setSettings(preferences),"restore full-document margin width");
         paged.refreshAppearance(); wxTheApp->Yield(true);
-        require(paged.editor()->send(SCI_GETMARGINWIDTHN,0) == 8+5*pagedUnit,"paged fixed width is based on whole file");
+        // Refreshing the appearance can change the line-number font.
+        const auto fixedUnit = paged.editor()->send(SCI_TEXTWIDTH,STYLE_LINENUMBER,reinterpret_cast<intptr_t>("8"));
+        require(paged.editor()->send(SCI_GETMARGINWIDTHN,0) == 8+5*fixedUnit,"paged fixed width is based on whole file");
         paged.finishShutdown();
     }
 }

@@ -1,5 +1,8 @@
 #include "MainFrame.h"
 #include "TrayIcon.h"
+#ifdef _WIN32
+#include "FileAssociationDialog.h"
+#endif
 #include "RenameTabDialog.h"
 #include "NativeDirectoryDialog.h"
 #include "WxStrings.h"
@@ -58,6 +61,7 @@
 #include "Printing.h"
 #include "LanguagePrintPreview.h"
 #include "UpdateDialog.h"
+#include "UpdateSchedule.h"
 #include "PrintSettingsDialog.h"
 #include "HashDialog.h"
 #include "CharacterRangeDialog.h"
@@ -565,8 +569,23 @@ void MainFrame::ApplyStartup(const StartupOptions &options) {
         }
         for (const auto &[id,disk] : diskDocs_) if (app_.globalReadOnly()) disk->setUserReadOnly(true);
         startupAutomation_ = options.exportFunctionList || options.quickPrint;
+        if (!started_) {
+            started_ = true;
+            automaticRun_ = startupAutomation_;
+            startupCheckPending_ = !automaticRun_ && app_.settings().updateMode == UpdateSchedule::Startup;
+        }
         const int language = StartupLanguage(options.language);
         if (!options.language.empty() && language < 0) { alert("无法识别启动语言："+options.language); return; }
+        OpenInputs(options,language);
+        if (options.hasX || options.hasY) Move(options.hasX ? options.x : GetPosition().x,options.hasY ? options.y : GetPosition().y);
+        if (options.hideTabbar) startupHideTabbar_ = true;
+        UpdateTabVisibility();
+        MenuBar()->Check(CmdTabbar,app_.settings().tabbarVisible && !startupHideTabbar_);
+        if (options.alwaysOnTop) setAlwaysOnTop(true);
+        if (!options.title.empty()) { startupTitle_ = W(options.title); SetTitle(GetTitle()+" - "+startupTitle_); }
+    }
+
+void MainFrame::OpenInputs(const StartupOptions &options,int language) {
         std::vector<StartupFile> files;
         for (const auto &input : options.files) {
             std::error_code ec;
@@ -605,7 +624,7 @@ void MainFrame::ApplyStartup(const StartupOptions &options) {
         }
         if (files.size() > 200 && !startupAutomation_ && showInterfaceMessage(this,
             W("即将打开 "+std::to_string(files.size())+" 个文件，是否继续？"),"批量打开",
-            wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION) != wxYES) return;
+            wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION) != wxID_YES) return;
         for (const auto &file : files) {
             if (options.openSession) {
                 std::string error;
@@ -632,12 +651,6 @@ void MainFrame::ApplyStartup(const StartupOptions &options) {
                 if (options.quickPrint) QuickPrint(app_.activeDocument());
             }
         }
-        if (options.hasX || options.hasY) Move(options.hasX ? options.x : GetPosition().x,options.hasY ? options.y : GetPosition().y);
-        if (options.hideTabbar) startupHideTabbar_ = true;
-        UpdateTabVisibility();
-        MenuBar()->Check(CmdTabbar,app_.settings().tabbarVisible && !startupHideTabbar_);
-        if (options.alwaysOnTop) setAlwaysOnTop(true);
-        if (!options.title.empty()) { startupTitle_ = W(options.title); SetTitle(GetTitle()+" - "+startupTitle_); }
     }
 
 void MainFrame::ApplyPendingStartup() {
@@ -718,7 +731,8 @@ void MainFrame::ApplyPendingStartup() {
                     if (std::any_of(range.first,range.second+1,[&](int candidate) { return TabPinned(candidate) != TabPinned(id); })) return;
                     const auto index = to-order.begin(); order.erase(it); order.insert(order.begin()+index,id);
                     ApplyTabOrder(tabGroups_[group],order); RefreshVerticalTabs();
-                },[this](int id,const wxString &title) { return TabToolTip(id,title); });
+                },[this](int id,const wxString &title) { return TabToolTip(id,title); },
+                [this](int id) { PreviewTabMap(id); });
             auto *sizer = new wxBoxSizer(wxHORIZONTAL); verticalTabs_[group]->Hide();
             sizer->Add(verticalTabs_[group],0,wxEXPAND); sizer->Add(book,1,wxEXPAND); tabContainers_[group]->SetSizer(sizer);
         }
@@ -918,10 +932,8 @@ void MainFrame::ApplyPendingStartup() {
 #if defined(__WXMSW__) && wxUSE_TASKBARICON
         Bind(wxEVT_ICONIZE,[this](wxIconizeEvent &event) {
             event.Skip();
-            if (event.IsIconized() && tray_) CallAfter([this] {
-                if (!tray_ || !IsIconized() || !CanAcceptForwardedFiles()) return;
-                if (tray_->ensureInstalled()) Hide();
-                else SetTrayMode(false);
+            if (event.IsIconized() && (trayMode_ & 1)) CallAfter([this] {
+                if (IsIconized()) TryTray(1);
             });
         });
 #endif
@@ -964,6 +976,7 @@ void MainFrame::ApplyPendingStartup() {
     }
 
 MainFrame::~MainFrame()  {
+        PreviewTabMap();
 #if defined(__WXMSW__) && wxUSE_TASKBARICON
         tray_.reset();
 #endif
@@ -1165,6 +1178,13 @@ void MainFrame::customLanguageReassigned(const std::string &previousName,const s
     }
 
 void MainFrame::settingsChanged(const EditorSettings &settings)  {
+        PreviewTabMap();
+#if defined(__WXMSW__) && wxUSE_TASKBARICON
+        if (configuredTrayMode_ != settings.trayMode) {
+            configuredTrayMode_ = trayMode_ = settings.trayMode;
+            if (!trayMode_) SetTrayMode(false);
+        }
+#endif
         applyingZoomPreferences_ = true;
         if (!initializing_ || TabOrder().empty()) {
             sync_.zoom = settings.zoomSync || (initializing_ && legacyZoomSync_);
@@ -1212,6 +1232,7 @@ void MainFrame::settingsChanged(const EditorSettings &settings)  {
         if (distractionFree_) toggleDistractionFree();
         toolbar_->Show(settings.toolbarVisible); status_->Show(settings.statusbarVisible);
         docPeekOnTab_ = settings.docPeekOnTab;
+        docPeekOnMap_ = settings.docPeekOnMap;
         for (size_t group = 0;group < 2;++group) {
             auto *book = tabGroups_[group];
             long style = book->GetWindowStyleFlag();
@@ -1417,6 +1438,7 @@ int MainFrame::createEditor()  {
     }
 
 void MainFrame::destroyEditor(int doc)  {
+        PreviewTabMap();
         auto it = docs_.find(doc); if (it == docs_.end()) return;
         RemoveClone(doc);
         pendingSelection_[0] = pendingSelection_[0] == it->second ? nullptr : pendingSelection_[0];
@@ -1920,11 +1942,16 @@ void MainFrame::setAlwaysOnTop(bool enabled)  { SetWindowStyleFlag(enabled ? Get
 
 void MainFrame::quit()  {
         if (closing_ || preparingClose_ || emptyQuitQueued_) return;
-        if (!tabGroupBusy_) { Close(); return; }
+        if (!tabGroupBusy_) {
+#if defined(__WXMSW__) && wxUSE_TASKBARICON
+            exiting_ = true;
+#endif
+            Close(); return;
+        }
         emptyQuitQueued_ = true;
         CallAfter([this] {
             emptyQuitQueued_ = false;
-            if (!closing_ && !preparingClose_) Close();
+            if (!closing_ && !preparingClose_) quit();
         });
     }
 
@@ -1948,25 +1975,47 @@ void MainFrame::OpenInput(const std::string &path,uint64_t line ,uint64_t column
         }
     }
 
-bool MainFrame::openSpecialFile(const std::string &path)  {
+OpenRoute MainFrame::routeOpen(const std::string &path,bool interactive) {
         const auto settings = app_.settings();
         if (matchesWorkflowExtension(path,settings.sessionExtension)) {
             if (!app_.loadSession(path)) alert("无法读取会话文件，当前文档保持不变。");
-            return true;
+            return OpenRoute::Handled;
         }
         if (matchesWorkflowExtension(path,settings.workspaceExtension)) {
             if (ActiveProjectPanel()->loadWorkspace(path)) {
                 PersistProjectPanel(activeProjectPanel_); ShowProjectPanel(activeProjectPanel_);
             }
-            return true;
+            return OpenRoute::Handled;
         }
         for (const auto &[id,frame] : diskDocs_) {
             std::error_code ec;
             if (frame->path() == path || (std::filesystem::equivalent(std::filesystem::u8path(frame->path()),
-                std::filesystem::u8path(path),ec) && !ec)) { SelectDocument(id); return true; }
+                std::filesystem::u8path(path),ec) && !ec)) { SelectDocument(id); return OpenRoute::Handled; }
         }
-        if (!needsDiskDocument(path,app_.ordinaryOpenLimit())) return false;
-        OpenDiskEditor(path,false); return true;
+        const auto limit = app_.ordinaryOpenLimit();
+        if (!needsDiskDocument(path,limit)) return OpenRoute::Ordinary;
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(std::filesystem::u8path(path),ec);
+        int mode = 0;
+        // Session recovery and headless operations must never wait for a choice.
+        if (interactive && settings.askLargeFileMode && !initializing_ && !startupAutomation_ &&
+            !app_.macroPlaying() && !ec && size > limit && size < 1024ull*1024*1024) {
+            wxArrayString choices;
+            choices.Add("分页编辑"); choices.Add("分页只读"); choices.Add("十六进制编辑");
+            if (size <= App::fullTextLimit) choices.Add("普通文本（整文件载入，内存占用较高）");
+            const auto name = W(std::filesystem::u8path(path).filename().u8string());
+            auto message = name + wxString::Format("\n%.2f MiB，超过自动分页阈值 %d MiB。",
+                double(size)/(1024*1024),settings.resources.ordinaryOpenMiB);
+            if (size > App::fullTextLimit) message += "\n超过 128 MiB 的文件仅支持分页或十六进制。";
+            wxSingleChoiceDialog dialog(this,message,"选择大文件打开方式",choices);
+            dialog.SetSelection(0);
+            if (dialog.ShowModal() != wxID_OK) return OpenRoute::Cancelled;
+            mode = dialog.GetSelection();
+            if (mode == 3 && size <= App::fullTextLimit) return OpenRoute::FullText;
+        }
+        auto *disk = OpenDiskEditor(path,mode == 2);
+        if (mode == 1) disk->setUserReadOnly(true);
+        return OpenRoute::Handled;
     }
 
 bool MainFrame::hasSpecialEditors() const  { return !diskDocs_.empty(); }
@@ -2447,18 +2496,37 @@ void MainFrame::BindNativeDrop(EditorBridge *view) {
         });
         view->Bind(NS_EVT_NATIVE_FILES,[this](wxStyledTextEvent &event) {
             const auto paths = nativeDroppedFiles(event.GetText());
-            CallAfter([this,paths] { for (const auto &path : paths) OpenInput(U(path)); });
+            CallAfter([this,paths] { OpenDroppedFiles(paths); });
         });
     }
 
  MainFrame::FileDrop::FileDrop(MainFrame &frame) : frame_(frame) {}
 
 bool MainFrame::FileDrop::OnDropFiles(wxCoord,wxCoord,const wxArrayString &files)  {
-            for (const auto &file:files) {
-                frame_.OpenInput(U(file));
-            }
-            return !files.empty();
+        return frame_.OpenDroppedFiles(files);
+    }
+
+bool MainFrame::OpenDroppedFiles(const wxArrayString &files) {
+        if (files.empty() || sessionIOBusy_ || closing_) return false;
+        StartupOptions request;
+        request.foldersAsWorkspace = !app_.settings().folderDropOpenFiles;
+        bool folders = false,documents = false;
+        for (const auto &file : files) {
+            std::error_code ec;
+            const auto path = U(file);
+            if (std::filesystem::is_directory(std::filesystem::u8path(path),ec)) folders = true;
+            else documents = true;
+            request.files.push_back({path,0,1});
         }
+        if (request.foldersAsWorkspace && folders && documents) {
+            alert("请分开拖入文件和目录，或在首选项中启用“打开目录内的文件”。");
+            return false;
+        }
+        if (!folders) {
+            for (const auto &file : request.files) OpenInput(file.path);
+        } else OpenInputs(request,-1);
+        return true;
+    }
 
 wxMenuBar *MainFrame::MenuBar() const { return wxFrame::GetMenuBar() ? wxFrame::GetMenuBar() :
         beforePostIt_.menu ? beforePostIt_.menu : hiddenMenu_; }
@@ -2483,8 +2551,10 @@ void MainFrame::RebuildToolbar(const EditorSettings &settings) {
         toolbar_->SetToolBorderPadding(FromDIP(6));
         toolbar_->GetArtProvider()->SetElementSize(wxAUI_TBART_SEPARATOR_SIZE,FromDIP(12));
         const int logical = settings.toolbarStyle == 2 || settings.toolbarStyle == 4 ? 32 : 16;
-        const double scale = toolbar_->GetContentScaleFactor();
-        const int pixels = std::max(1,int(std::lround(FromDIP(logical)*scale)));
+        // Bitmap bundles use DIP sizes. On wxMSW the content scale stays at 1
+        // even at 200% DPI, so a pre-scaled bitmap would be enlarged twice.
+        const double scale = toolbar_->GetDPIScaleFactor();
+        const int pixels = std::max(1,int(std::lround(logical*scale)));
         std::string error;
         for (size_t index = 0;index < originalToolbar().size();++index) {
             if (std::find(settings.toolbarHidden.begin(),settings.toolbarHidden.end(),int(index)) != settings.toolbarHidden.end()) continue;
@@ -2769,7 +2839,16 @@ bool MainFrame::LaunchRunInvocation(const ExternalTool &tool,const ToolInvocatio
             std::error_code ec;
             const bool directory = std::filesystem::is_directory(path,ec);
             const bool file = std::filesystem::is_regular_file(path,ec);
-            if (directory || (file && !wxIsExecutable(W(path.u8string())))) {
+#ifdef __WXMSW__
+            // GENERIC_EXECUTE is commonly granted to ordinary Windows documents.
+            // Only send runnable programs and command scripts to the process runner.
+            const auto extension = W(path.extension().u8string()).Lower();
+            const bool executable = extension == ".exe" || extension == ".com" ||
+                extension == ".bat" || extension == ".cmd";
+#else
+            const bool executable = file && wxIsExecutable(W(path.u8string()));
+#endif
+            if (directory || (file && !executable)) {
                 if (invocation.argv.size() > 1) return AssociatedLaunch(path.lexically_normal().u8string(),
                     {invocation.argv.begin()+1,invocation.argv.end()},invocation.directory,error);
                 return FileLaunch(false,path.lexically_normal().u8string(),error);
@@ -3208,6 +3287,7 @@ size_t MainFrame::ChooseWorkspaceProject() {
     }
 
 void MainFrame::ApplyViews() {
+        PreviewTabMap();
         for (const auto &[id, view] : docs_) {
             view->setMap(documentMap_); view->setSynchronization(sync_.vertical,sync_.horizontal,sync_.zoom);
             if (view->externalSecondary()) view->setDual(true,dualHorizontal_);
@@ -3231,7 +3311,7 @@ void MainFrame::SyncViewMenu(int doc) {
 
 void MainFrame::UpdateViewMenu() {
 #if defined(__WXMSW__) && wxUSE_TASKBARICON
-        MenuBar()->Check(CmdMinimizeToTray,bool(tray_));
+        MenuBar()->Check(CmdMinimizeToTray,(trayMode_ & 1) != 0);
 #endif
         for (const auto &[id,value] : std::vector<std::pair<int,bool>>{
             {CmdDualView,dualView_},{CmdDualHorizontal,dualHorizontal_},{CmdDocumentMap,documentMap_},
@@ -4156,7 +4236,11 @@ void MainFrame::CreateMenus() {
         view->AppendCheckItem(CmdMinimizeToTray,"最小化到系统托盘（本次运行）");
 #endif
         auto *tools=new wxMenu();
-        Add(tools,CmdSettings,"设置..."); Add(tools,CmdImportNppConfiguration,"导入 Notepad++ 配置...");
+        Add(tools,CmdSettings,"设置...");
+#ifdef _WIN32
+        Add(tools,CmdFileAssociations,"文件关联…");
+#endif
+        Add(tools,CmdImportNppConfiguration,"导入 Notepad++ 配置...");
         Add(tools,CmdCompletePath,"补全文件路径\tCtrl+Alt+Space");
         Add(tools,CmdOpenUrl,"打开光标处链接"); Add(tools,CmdCopyLink,"复制光标处链接"); Add(tools,CmdInternetSearch,"选区联网搜索");
         Add(tools,CmdSearchEngine,"搜索引擎设置…"); Add(tools,CmdBrowserChoose,"选择预览浏览器…");
@@ -4299,8 +4383,18 @@ void MainFrame::RefreshRecentFiles() {
     }
 
 #if defined(__WXMSW__) && wxUSE_TASKBARICON
+bool MainFrame::TryTray(int reason) {
+    if (!(trayMode_ & reason) || automaticRun_ || !CanAcceptForwardedFiles()) return false;
+    if (!tray_) SetTrayMode(true);
+    else if (!tray_->ensureInstalled()) SetTrayMode(false);
+    if (!tray_) return false;
+    Hide();
+    return true;
+}
+
 void MainFrame::SetTrayMode(bool enabled) {
     if (!enabled) {
+        trayMode_ = 0;
         tray_.reset();
     } else if (!tray_) {
         auto icon = std::make_unique<TrayIcon>([this](TrayIcon::Action action) {
@@ -4311,6 +4405,7 @@ void MainFrame::SetTrayMode(bool enabled) {
                 if (IsIconized()) Iconize(false);
                 Raise();
                 if (action == TrayIcon::Action::Disable) { SetTrayMode(false); return; }
+                if (action == TrayIcon::Action::Exit) { quit(); return; }
                 if (action == TrayIcon::Action::Restore || !CanAcceptForwardedFiles()) return;
                 wxCommandEvent event(wxEVT_MENU,action == TrayIcon::Action::Open ? CmdOpen : CmdNew);
                 OnMenu(event);
@@ -4321,9 +4416,9 @@ void MainFrame::SetTrayMode(bool enabled) {
             });
         });
         if (icon->ensureInstalled()) tray_ = std::move(icon);
-        else setStatus("无法创建系统托盘图标，保留普通最小化方式。");
+        else { trayMode_ = 0; setStatus("无法创建系统托盘图标，保留普通窗口操作。"); }
     }
-    MenuBar()->Check(CmdMinimizeToTray,bool(tray_));
+    MenuBar()->Check(CmdMinimizeToTray,(trayMode_ & 1) != 0);
 }
 #endif
 
@@ -4332,11 +4427,18 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
         if (event.GetId() == CmdRedact && wxGetKeyState(WXK_SHIFT)) event.SetId(CmdRedactBullet);
         if (event.GetId() == CmdIncrementalFind) { showIncrementalFind(); return; }
         if (sessionIOBusy_ || tabGroupBusy_) return;
-        if(event.GetId()==CmdExit || event.GetId()==wxID_EXIT){Close();return;}
+        if(event.GetId()==CmdExit || event.GetId()==wxID_EXIT){quit();return;}
         const int command = event.GetId();
         const bool sidebarProject = event.GetEventObject() == workspace_;
+#ifdef _WIN32
+        if (command == CmdFileAssociations) {
+            FileAssociationDialog dialog(this); dialog.ShowModal(); return;
+        }
+#endif
 #if defined(__WXMSW__) && wxUSE_TASKBARICON
-        if (command == CmdMinimizeToTray) { SetTrayMode(!tray_); return; }
+        if (command == CmdMinimizeToTray) {
+            trayMode_ ^= 1; SetTrayMode(trayMode_ != 0); return;
+        }
 #endif
         if (command >= NppMenuMessageBase && command < NppMenuMessageBase+100) {
             ImportedShortcut binding; binding.message = nppEditorMessage(command-NppMenuMessageBase+42000);
@@ -4363,44 +4465,20 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             NddDirectoryDialog dialog(this,command == CmdBatchEncoding,BatchBlockedFiles(),app_.settings());
             dialog.ShowModal(); return;
         }
-        case CmdCheckUpdate: case CmdUpdateProxy: {
+        case CmdCheckUpdate: CheckUpdates(0); return;
+        case CmdUpdateProxy: {
             const auto settingsPath = (std::filesystem::u8path(stateDirectory())/"updater.ini").u8string();
             wxFileConfig config({}, {},W(settingsPath),{},wxCONFIG_USE_LOCAL_FILE);
             config.DisableAutoSave();
             const auto proxy = U(config.Read("proxy",""));
-            if (command == CmdUpdateProxy) {
-                UpdateProxyDialog dialog(this,proxy,app_.settings());
-                if (dialog.ShowModal() == wxID_OK) {
-                    if (!app_.canWriteState()) { alert("当前配置目录不可写，代理设置未保存。"); return; }
-                    config.Write("proxy",W(dialog.value()));
-                    wxStringOutputStream stream; std::string failure;
-                    if (!config.Save(stream) || !writeFileAtomic(settingsPath,U(stream.GetString()),failure))
-                        alert("更新代理设置写入失败。\n"+failure);
-                }
-                return;
+            UpdateProxyDialog dialog(this,proxy,app_.settings());
+            if (dialog.ShowModal() == wxID_OK) {
+                if (!app_.canWriteState()) { alert("当前配置目录不可写，代理设置未保存。"); return; }
+                config.Write("proxy",W(dialog.value()));
+                wxStringOutputStream stream; std::string failure;
+                if (!config.Save(stream) || !writeFileAtomic(settingsPath,U(stream.GetString()),failure))
+                    alert("更新代理设置写入失败。\n"+failure);
             }
-            UpdateClient client; UpdateRelease release; std::string error;
-            if (!sessionIO("检查 NotepadSharp 更新",[&](DiskDocument::Progress &progress,std::string &failure) {
-                return client.check(UpdateClient::Manifest,proxy,NOTEPADSHARP_VERSION,release,progress,failure);
-            },error)) {
-                if (!error.empty()) alert(error);
-                return;
-            }
-            if (!release.available) {
-                showInterfaceMessage(this,"当前已是最新发布版本。","NotepadSharp 更新"); return;
-            }
-            if (showInterfaceMessage(this,W("发现新版本 "+release.version+"。下载并打开安装包？"),
-                "NotepadSharp 更新",wxYES_NO|wxICON_QUESTION) != wxID_YES) return;
-            const auto target = std::filesystem::u8path(stateDirectory())/"updates"/
-                ("NotepadSharp-"+release.version+release.extension);
-            std::error_code ec; std::filesystem::create_directories(target.parent_path(),ec);
-            if (ec) { alert("无法创建更新下载目录："+ec.message()); return; }
-            if (!sessionIO("下载 NotepadSharp 更新",[&](DiskDocument::Progress &progress,std::string &failure) {
-                return client.download(release,proxy,target.u8string(),progress,failure);
-            },error)) { if (!error.empty()) alert(error); return; }
-            if (!FileLaunch(false,target.u8string(),error)) alert(error);
-            else showInterfaceMessage(this,W("安装包已校验并打开：\n"+target.u8string()+
-                "\n保存文档后退出当前程序，再按安装包提示安装新版本。"),"NotepadSharp 更新");
             return;
         }
         case CmdValidateCommands: {
@@ -5054,20 +5132,39 @@ wxString MainFrame::TabToolTip(int id,const wxString &title) const {
         return preview.empty() ? header : header+"\n\n"+preview;
     }
 
+void MainFrame::PreviewTabMap(int id) {
+        if (!mapPreviewOwner_ && (!id || !docPeekOnMap_)) return;
+        int owner = 0;
+        if (id && docPeekOnMap_ && !closing_ && !restoringTabs_ && docs_.count(id) && tabs_) {
+            bool visible = false;
+            for (auto *book : tabGroups_)
+                if (book && IdOf(book->GetCurrentPage()) == id) visible = true;
+            const auto active = docs_.find(SelectedId());
+            if (!visible && active != docs_.end() && active->second->mapShown() && active->second->IsShown())
+                owner = active->first;
+        }
+        if (mapPreviewOwner_ && mapPreviewOwner_ != owner && docs_.count(mapPreviewOwner_))
+            docs_.at(mapPreviewOwner_)->previewMap(nullptr);
+        mapPreviewOwner_ = owner;
+        if (owner) docs_.at(owner)->previewMap(docs_.at(id));
+    }
+
 void MainFrame::OnTabHover(wxMouseEvent &event) {
         // AUI reads its local page tooltip in the stock motion handler after this event.
         event.Skip();
         auto *control = dynamic_cast<wxAuiTabCtrl *>(event.GetEventObject());
         if (!control || closing_) return;
         if (!event.Moving() || control->ButtonHitTest(event.GetPosition())) {
+            PreviewTabMap();
             if (control->GetToolTip()) control->UnsetToolTip();
             return;
         }
         const auto hit = control->TabHitTest(event.GetPosition());
-        if (!hit) return;
+        if (!hit) { PreviewTabMap(); return; }
+        const auto id = IdOf(hit.window);
+        PreviewTabMap(id);
         auto &page = control->GetPage(hit.pos);
         if (page.hover && control->GetToolTip() && control->GetToolTipText() == page.tooltip) return;
-        const auto id = IdOf(hit.window);
         const auto title = tabTitles_.find(id);
         page.tooltip = TabToolTip(id,title == tabTitles_.end() ? page.caption : title->second);
     }
@@ -5083,6 +5180,7 @@ void MainFrame::OnTabDoubleClick(wxMouseEvent &event) {
     }
 
 void MainFrame::OnPageChanged(wxAuiNotebookEvent &event) {
+        PreviewTabMap();
         if (auto *book = dynamic_cast<wxAuiNotebook *>(event.GetEventObject()))
             if (auto *control = book->GetActiveTabCtrl()) {
                 control->UnsetToolTip();
@@ -5120,6 +5218,47 @@ void MainFrame::OnPageClose(wxAuiNotebookEvent &event) {
         event.Veto();
     }
 
+void MainFrame::CheckUpdates(int phase) {
+        const auto prefs = app_.settings();
+        const auto now = wxDateTime::Today();
+        const int today = now.GetYear()*10000+(int(now.GetMonth())+1)*100+now.GetDay();
+        if (phase && (automaticRun_ || !app_.canWriteState() || app_.savingForbidden() ||
+            !UpdateSchedule::due(prefs.updateMode,phase,prefs.nextUpdateDate,today))) return;
+        const auto path = (std::filesystem::u8path(stateDirectory())/"updater.ini").u8string();
+        wxFileConfig config({}, {},W(path),{},wxCONFIG_USE_LOCAL_FILE);
+        config.DisableAutoSave();
+        const auto proxy = U(config.Read("proxy",""));
+        UpdateClient client(updateTransport_); UpdateRelease release; std::string error;
+        if (!sessionIO("检查 NotepadSharp 更新",[&](DiskDocument::Progress &progress,std::string &failure) {
+            return client.check(UpdateClient::Manifest,proxy,NOTEPADSHARP_VERSION,release,progress,failure);
+        },error)) {
+            if (!error.empty()) {
+                if (phase) setStatus(error);
+                else alert(error);
+            }
+            return;
+        }
+        if (prefs.updateMode && app_.canWriteState() &&
+            !app_.recordUpdateDate(UpdateSchedule::nextDate(today,prefs.updateIntervalDays)))
+            setStatus("无法保存下次更新检查日期。");
+        if (!release.available) {
+            if (!phase) showInterfaceMessage(this,"当前已是最新发布版本。","NotepadSharp 更新");
+            return;
+        }
+        if (showInterfaceMessage(this,W("发现新版本 "+release.version+"。下载并打开安装包？"),
+            "NotepadSharp 更新",wxYES_NO|wxICON_QUESTION) != wxID_YES) return;
+        const auto target = std::filesystem::u8path(stateDirectory())/"updates"/
+            ("NotepadSharp-"+release.version+release.extension);
+        std::error_code ec; std::filesystem::create_directories(target.parent_path(),ec);
+        if (ec) { alert("无法创建更新下载目录："+ec.message()); return; }
+        if (!sessionIO("下载 NotepadSharp 更新",[&](DiskDocument::Progress &progress,std::string &failure) {
+            return client.download(release,proxy,target.u8string(),progress,failure);
+        },error)) { if (!error.empty()) alert(error); return; }
+        if (!FileLaunch(false,target.u8string(),error)) alert(error);
+        else showInterfaceMessage(this,W("安装包已校验并打开：\n"+target.u8string()+
+            "\n保存文档后退出当前程序，再按安装包提示安装新版本。"),"NotepadSharp 更新");
+    }
+
 void MainFrame::OnTimer(wxTimerEvent &event) {
         if (sessionIOBusy_) return;
         if (event.GetId() == cycleSave_.GetId()) {
@@ -5130,6 +5269,10 @@ void MainFrame::OnTimer(wxTimerEvent &event) {
         if(event.GetId()==wxID_HIGHEST+26) {
             ApplyPendingStartup();
             PollStartupAutomation();
+            if (startupCheckPending_ && CanAcceptForwardedFiles() && IsShown() && !IsIconized()) {
+                startupCheckPending_ = false;
+                CheckUpdates(UpdateSchedule::Startup);
+            }
             app_.pollBackground(); clipboardPanel_->capture();
             if (projectManager_.GetPane(characterPanel_).IsShown()) characterPanel_->refresh();
             if (distractionFree_) UpdateDistractionPadding();
@@ -5184,6 +5327,12 @@ void MainFrame::OnTimer(wxTimerEvent &event) {
     }
 
 void MainFrame::OnClose(wxCloseEvent &event) {
+        PreviewTabMap();
+#if defined(__WXMSW__) && wxUSE_TASKBARICON
+        const bool explicitExit = exiting_;
+        exiting_ = false;
+        if (!explicitExit && !closing_ && event.CanVeto() && TryTray(2)) { event.Veto(); return; }
+#endif
         if (app_.macroPlaying()) { if (event.CanVeto()) event.Veto(); return; }
         if (sessionIOBusy_ && event.CanVeto()) { event.Veto(); return; }
         if (!closing_ && event.CanVeto() && !customLanguages_->flush()) {
@@ -5219,6 +5368,7 @@ void MainFrame::PrepareDiskClose() {
         if (!app_.onCloseRequested()) { CancelDiskClose(); return; }
         if (!SaveWindowSettings()) { CancelDiskClose(); return; }
         windowSettingsSavedOnClose_ = true;
+        CheckUpdates(UpdateSchedule::Exit);
         for (const auto &[id,frame] : diskDocs_)
             frame->finishShutdown();
         closing_ = true; preparingClose_ = false; Close();

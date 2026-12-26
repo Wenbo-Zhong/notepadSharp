@@ -1,16 +1,19 @@
 #include "SearchDialog.h"
+#include "SearchWindowPosition.h"
 #include "NativeDirectoryDialog.h"
 #include "WxStrings.h"
 #include "FolderLimitsDialog.h"
 #include <wx/combobox.h>
 #include <wx/slider.h>
 #include <wx/dirdlg.h>
+#include <wx/display.h>
 #include <wx/weakref.h>
 #include "AtomicFile.h"
 #include "TextEncoding.h"
 #include "SearchPreferences.h"
 #include "FolderFilters.h"
 #include <filesystem>
+#include <sstream>
 namespace {
 using notepadsharp::wxui::W;
 using notepadsharp::wxui::U;
@@ -244,10 +247,58 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
         const wxSize size(std::max(FromDIP(480),minimum.x),minimum.y);
         SetMinClientSize(size);
         SetClientSize(size);
-    } else ConfigureLanguage(languageSettings_);
+    } else {
+        BindHistoryKeys(dynamic_cast<wxComboBox *>(find_),history_.find);
+        BindHistoryKeys(dynamic_cast<wxComboBox *>(replace_),history_.replace);
+        BindHistoryKeys(directory_,history_.paths);
+        BindHistoryKeys(include_,history_.filters);
+        Bind(wxEVT_DISPLAY_CHANGED,[this](wxDisplayChangedEvent &event) {
+            event.Skip();
+            if (IsShown() && !IsIconized()) { savedRect_ = GetRect(); RestorePosition(); }
+        });
+        ConfigureLanguage(languageSettings_);
+    }
     CentreOnParent();
     Bind(wxEVT_ACTIVATE,&SearchFrame::OnActivate,this);
     wxCommandEvent event; OnSyntax(event);
+}
+SearchFrame::~SearchFrame() {
+    if (!parametersOnly_ && IsShown()) SaveLayout();
+}
+bool SearchFrame::Show(bool show) {
+    if (!parametersOnly_ && show != IsShown()) {
+        if (show) RestorePosition();
+        else SaveLayout();
+    }
+    return LanguageDialog::Show(show);
+}
+void SearchFrame::BindHistoryKeys(wxComboBox *combo,std::vector<std::string> &items) {
+    combo->Bind(wxEVT_COMBOBOX_DROPDOWN,[this,combo](wxCommandEvent &e) { openCombo_ = combo; e.Skip(); });
+    combo->Bind(wxEVT_COMBOBOX_CLOSEUP,[this](wxCommandEvent &e) { openCombo_ = nullptr; e.Skip(); });
+    combo->Bind(wxEVT_CHAR_HOOK,[this,combo,&items](wxKeyEvent &e) {
+        if (openCombo_ == combo) {
+            // Delete only a highlighted history entry. A closed combo keeps
+            // its native editing keys and Enter accepts a popup selection.
+            if (e.GetKeyCode() != WXK_DELETE || e.HasAnyModifiers()) { e.Skip(); return; }
+            const int index = combo->GetCurrentSelection();
+            if (index == wxNOT_FOUND) { e.Skip(); return; }
+            const auto it = std::find(items.begin(),items.end(),U(combo->GetString(index)));
+            if (it == items.end()) return;
+            items.erase(it);
+            combo->Delete(index);
+            if (combo->GetCount()) combo->SetSelection(std::min(index,int(combo->GetCount())-1));
+            else combo->ChangeValue({});
+            PersistHistory();
+            return;
+        }
+        if ((e.GetKeyCode() != WXK_RETURN && e.GetKeyCode() != WXK_NUMPAD_ENTER) ||
+            (e.GetModifiers() != wxMOD_NONE && e.GetModifiers() != wxMOD_SHIFT)) { e.Skip(); return; }
+        const int page = page_->GetSelection();
+        if (page >= 2 && e.ShiftDown()) { e.Skip(); return; }
+        const int action = page < 2 ? (e.ShiftDown() ? 2 : 1) : (page == 2 ? 9 : 11);
+        wxCommandEvent command(wxEVT_BUTTON,action);
+        OnAction(command);
+    });
 }
 void SearchFrame::OnActivate(wxActivateEvent &event) {
     event.Skip();
@@ -270,6 +321,16 @@ void SearchFrame::OnActivate(wxActivateEvent &event) {
     });
 }
 void SearchFrame::ConfigureLanguage(const EditorSettings &settings) {
+    const bool imported = !parametersOnly_ && settings.findWindowImported &&
+        (!languageSettings_.findWindowImported || settings.findWindowLeft != languageSettings_.findWindowLeft ||
+         settings.findWindowTop != languageSettings_.findWindowTop || settings.findWindowRight != languageSettings_.findWindowRight ||
+         settings.findWindowBottom != languageSettings_.findWindowBottom || settings.findWindowLessMode != languageSettings_.findWindowLessMode);
+    if (imported) {
+        savedRect_ = SearchWindowPosition::fromEdges(settings.findWindowLeft,settings.findWindowTop,
+            settings.findWindowRight,settings.findWindowBottom);
+        compact_ = settings.findWindowLessMode;
+        layoutPage_ = wxNOT_FOUND;
+    }
     languageSettings_ = settings;
     for (const auto &[field,font] : originalFonts_) {
         field->SetFont(font);
@@ -290,6 +351,7 @@ void SearchFrame::ConfigureLanguage(const EditorSettings &settings) {
             transferButtons_->GetItem(size_t(i))->GetWindow()->SetToolTip(
                 W(dialogItem(settings,"Find/Menu",1726+i,labels[i])));
         wxCommandEvent event; OnSyntax(event);
+        if (imported && IsShown()) RestorePosition();
     }
 }
 void SearchFrame::UseActiveDirectory() {
@@ -309,11 +371,30 @@ void SearchFrame::ToggleCompactMode() {
     layoutPage_ = wxNOT_FOUND;
     wxCommandEvent event;
     OnSyntax(event);
+    SaveLayout();
+}
+void SearchFrame::SaveLayout() {
+    if (IsShown() && !IsIconized() && !IsMaximized()) savedRect_ = GetRect();
     if (writableHistory_ && !layoutPath_.empty()) {
-        std::string error;
-        if (!writeFileAtomic(layoutPath_,compact_ ? "compact\n" : "expanded\n",error))
+        std::string layout = compact_ ? "compact\n" : "expanded\n", error;
+        if (!savedRect_.IsEmpty()) {
+            layout += std::to_string(savedRect_.x)+" "+std::to_string(savedRect_.y)+" "+
+                std::to_string(savedRect_.x+savedRect_.width)+" "+std::to_string(savedRect_.y+savedRect_.height)+"\n";
+        }
+        if (!writeFileAtomic(layoutPath_,layout,error))
             SetFeedback(W("查找窗口布局未保存。"+error));
     }
+}
+void SearchFrame::RestorePosition() {
+    if (savedRect_.IsEmpty()) { CentreOnParent(); return; }
+    std::vector<wxRect> areas;
+    for (unsigned i = 0; i < wxDisplay::GetCount(); ++i) {
+        const wxDisplay display(i);
+        if (display.IsOk()) areas.push_back(display.GetClientArea());
+    }
+    const auto rect = SearchWindowPosition::viewable(savedRect_,GetMinSize(),FromDIP(32),areas);
+    if (rect.IsEmpty()) CentreOnParent();
+    else SetSize(rect,wxSIZE_ALLOW_MINUS_ONE);
 }
 void SearchFrame::UpdateLayout(int page) {
     const bool replace = page == 1 || page >= 3;
@@ -520,7 +601,16 @@ void SearchFrame::ConfigureHistory(const std::string &directory,bool writable) {
     historyPath_ = (std::filesystem::u8path(directory)/"search.nsh").u8string(); writableHistory_ = writable;
     layoutPath_ = (std::filesystem::u8path(directory)/"search-layout.ini").u8string();
     std::string layout,error;
-    compact_ = readFileBounded(layoutPath_,32,layout,error) && layout == "compact\n";
+    if (readFileBounded(layoutPath_,128,layout,error)) {
+        std::istringstream input(layout);
+        std::string mode;
+        if (input >> mode && (mode == "compact" || mode == "expanded")) {
+            compact_ = mode == "compact";
+            int left,top,right,bottom;
+            if (input >> left >> top >> right >> bottom)
+                savedRect_ = SearchWindowPosition::fromEdges(left,top,right,bottom);
+        }
+    }
     layoutPage_ = wxNOT_FOUND;
     std::error_code ec;
     corruptHistory_ = std::filesystem::exists(std::filesystem::u8path(historyPath_),ec) && !loadSearchHistory(historyPath_,history_);

@@ -193,7 +193,7 @@ inline void runMacroWorkflowTests(const std::filesystem::path &temp,bool include
                 for (const auto &doc : frame.app_.documents()) frame.send(doc.id,SCI_SETSAVEPOINT,0,0);
             }
         } clearFixture{frame};
-        const auto diskPath = root/"paged.txt"; std::ofstream(diskPath) << "old\nfoo\nbar\nfoo\n";
+        const auto diskPath = root/"paged.txt"; std::ofstream(diskPath,std::ios::binary) << "old\nfoo\nbar\nfoo\n";
         PagedSession state; state.path = diskPath.u8string(); state.encoding = "UTF-8"; state.selected = true;
         frame.restorePagedSessions({state}); auto *disk = frame.diskDocs_.begin()->second; awaitDiskEditorFrame(*disk);
         auto steps = macro(1615,2|4|16|256|512,"foo","");

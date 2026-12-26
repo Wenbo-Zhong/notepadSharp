@@ -69,8 +69,22 @@ inline void runDiskClipboardTests(const std::filesystem::path &root,wxWindow *pa
                 require(prepareDiskClipboard(*document,raw,request,plan,limits,progress,error),error.c_str());
                 require(document->version() == version,"clipboard staging leaves original document unchanged");
                 const auto expectedClipboard = DiskEditorUI::utf8(clipboard.GetText());
+#ifdef __WXMSW__
+                // Scintilla publishes the original line endings to CF_UNICODETEXT.
+                // wxTextDataObject separately translates them all to LF on input.
+                require(::OpenClipboard(nullptr),"inspect native clipboard line endings");
+                const auto handle = ::GetClipboardData(CF_UNICODETEXT);
+                const auto *nativeData = handle ? static_cast<const wchar_t *>(::GlobalLock(handle)) : nullptr;
+                const auto planned = plan.publish ? DiskEditorUI::wide(plan.text) : wxString("clipboard-before");
+                const bool exact = nativeData && planned == nativeData;
+                if (nativeData) ::GlobalUnlock(handle);
+                ::CloseClipboard();
+                require(exact,"clipboard line endings match original native bytes");
+                const auto actualClipboard = DiskEditorUI::utf8(wxTextBuffer::Translate(planned,wxTextFileType_Unix));
+#else
                 const auto actualClipboard = plan.publish && NativePaste::publishesClipboardText(plan.text) ?
                     DiskEditorUI::utf8(wxTextBuffer::Translate(DiskEditorUI::wide(plan.text))) : "clipboard-before";
+#endif
                 if (actualClipboard != expectedClipboard) {
                     std::cerr << "clipboard mismatch " << codec << " command " << message << " main " << selection.main
                         << " typing " << typing << " eol " << eol << std::endl;

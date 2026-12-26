@@ -145,7 +145,10 @@ struct EditorSettings {
     std::map<std::string,std::string> submenuTranslations;
     std::map<std::string,DialogTranslation> dialogTranslations;
     bool tabVertical = false, tabMultiLine = false, tabReduced = false, tabInactiveButtons = true;
-    bool tabPinButton = false, tabOnlyPinnedButton = false, docPeekOnTab = false;
+    bool tabPinButton = false, tabOnlyPinnedButton = false, docPeekOnTab = false, docPeekOnMap = false;
+    bool askLargeFileMode = false, folderDropOpenFiles = false, sqlBackslashEscapes = true;
+    bool findWindowImported = false,findWindowLessMode = false;
+    int findWindowLeft = 0,findWindowTop = 0,findWindowRight = 0,findWindowBottom = 0;
     bool saveAllConfirm = true, quitOnEmpty = false;
     int tabCompactLength = 0;
     bool customTabContextMenu = false;
@@ -155,6 +158,8 @@ struct EditorSettings {
     bool overrideForeground = false,overrideBackground = false,overrideFont = false,overrideFontSize = false;
     bool overrideBold = false,overrideItalic = false,overrideUnderline = false;
     int openSaveDirectoryMode = 0,dialogFontSize = 0;
+    int multiInstanceMode = 0,trayMode = 0;
+    int updateMode = 0,updateIntervalDays = 15,nextUpdateDate = 0;
     std::string defaultDialogDirectory,lastDialogDirectory,dialogFontFace,sessionExtension,workspaceExtension;
 };
 struct BooleanPreference { const char *key; bool EditorSettings::*member; };
@@ -178,7 +183,10 @@ inline constexpr BooleanPreference extendedBooleans[] = {
     {"tabVertical",&EditorSettings::tabVertical},{"tabMultiLine",&EditorSettings::tabMultiLine},
     {"tabReduced",&EditorSettings::tabReduced},{"tabInactiveButtons",&EditorSettings::tabInactiveButtons},
     {"tabPinButton",&EditorSettings::tabPinButton},{"tabOnlyPinnedButton",&EditorSettings::tabOnlyPinnedButton},
-    {"docPeekOnTab",&EditorSettings::docPeekOnTab},
+    {"docPeekOnTab",&EditorSettings::docPeekOnTab},{"docPeekOnMap",&EditorSettings::docPeekOnMap},
+    {"askLargeFileMode",&EditorSettings::askLargeFileMode},{"folderDropOpenFiles",&EditorSettings::folderDropOpenFiles},
+    {"sqlBackslashEscapes",&EditorSettings::sqlBackslashEscapes},
+    {"findWindowImported",&EditorSettings::findWindowImported},{"findWindowLessMode",&EditorSettings::findWindowLessMode},
     {"customTabContextMenu",&EditorSettings::customTabContextMenu},
     {"documentExtColumn",&EditorSettings::documentExtColumn},{"documentPathColumn",&EditorSettings::documentPathColumn},
     {"functionSort",&EditorSettings::functionSort},
@@ -202,6 +210,15 @@ inline constexpr BooleanPreference extendedBooleans[] = {
     {"folderPreferDisk",&EditorSettings::folderPreferDisk}
 };
 inline constexpr IntegerPreference extendedIntegers[] = {
+    {"findWindowLeft",&EditorSettings::findWindowLeft,INT32_MIN,INT32_MAX},
+    {"findWindowTop",&EditorSettings::findWindowTop,INT32_MIN,INT32_MAX},
+    {"findWindowRight",&EditorSettings::findWindowRight,INT32_MIN,INT32_MAX},
+    {"findWindowBottom",&EditorSettings::findWindowBottom,INT32_MIN,INT32_MAX},
+    {"multiInstanceMode",&EditorSettings::multiInstanceMode,0,2},
+    {"trayMode",&EditorSettings::trayMode,0,3},
+    {"updateMode",&EditorSettings::updateMode,0,2},
+    {"updateIntervalDays",&EditorSettings::updateIntervalDays,0,36500},
+    {"nextUpdateDate",&EditorSettings::nextUpdateDate,0,99991231},
     {"leftDelimiter",&EditorSettings::leftDelimiter,1,255},
     {"rightDelimiter",&EditorSettings::rightDelimiter,1,255},
     {"openSaveDirectoryMode",&EditorSettings::openSaveDirectoryMode,0,2},

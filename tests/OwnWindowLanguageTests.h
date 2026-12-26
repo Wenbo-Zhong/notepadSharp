@@ -210,7 +210,7 @@ inline void runOwnWindowLanguageTests(const std::filesystem::path &temp,const Ed
             require(preview.exportHtml()==exported && snapshots==1 &&
                 preview.window()->ToText().Contains("Retained body") &&
                 (preview.GetLayoutDirection()==wxLayout_RightToLeft ?
-                    refresh->GetPosition().x>save->GetPosition().x : refresh->GetPosition().x<save->GetPosition().x),
+                    refresh->GetScreenPosition().x>save->GetScreenPosition().x : refresh->GetScreenPosition().x<save->GetScreenPosition().x),
                 "preview interface layout follows its parent without changing rendered content or rereading the document");
         });
         markdown="# Updated preview\n\nUpdated body 中文😀\n";

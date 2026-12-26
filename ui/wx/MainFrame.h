@@ -11,6 +11,7 @@
 #include "ViewSync.h"
 #include "WorkflowDialog.h"
 #include "StartupOptions.h"
+#include "UpdateWorkflow.h"
 #include "NddBatchDialog.h"
 #include <filesystem>
 #include <map>
@@ -132,6 +133,7 @@ public:
             !app_.macroPlaying() && !startupAutomation_ && pendingStartup_.empty();
     }
     void ApplyStartup(const StartupOptions &options);
+    void OpenInputs(const StartupOptions &options,int language);
     void ApplyPendingStartup();
     explicit MainFrame(std::string stateDirectory = {},bool restoreSession = true);
     ~MainFrame() override;
@@ -230,7 +232,8 @@ public:
     void quit() override;
     bool IsClosing() const;
     void OpenInput(const std::string &path,uint64_t line = 0,uint64_t column = 1);
-    bool openSpecialFile(const std::string &path) override;
+    OpenRoute routeOpen(const std::string &path,bool interactive) override;
+    bool OpenDroppedFiles(const wxArrayString &files);
     bool hasSpecialEditors() const override;
     std::vector<DocumentInfo> specialDocuments() const override;
     bool restorePagedVersion(const VersionHistory &store,const HistoryEntry &entry,std::string &error) override;
@@ -294,7 +297,9 @@ private:
     wxPanel *tabContainers_[2]{};
     VerticalTabs *verticalTabs_[2]{};
     std::map<int,wxString> tabTitles_;
-    bool docPeekOnTab_ = false;
+    bool docPeekOnTab_ = false,docPeekOnMap_ = false;
+    int mapPreviewOwner_ = 0;
+    void PreviewTabMap(int id = 0);
     std::map<int,std::pair<bool,int>> tabDecorations_;
     std::map<wxAuiNotebook *,std::vector<int>> draggingOrders_;
     // Tab art outlives the frame's members during native child destruction.
@@ -384,6 +389,9 @@ private:
 #if defined(__WXMSW__) && wxUSE_TASKBARICON
     std::unique_ptr<TrayIcon> tray_;
     void SetTrayMode(bool enabled);
+    int trayMode_ = 0,configuredTrayMode_ = 0;
+    bool exiting_ = false;
+    bool TryTray(int reason);
 #endif
     void SetEditorTitle(const wxString &title);
     std::function<bool(const std::vector<std::string> &,std::string &,const std::string &)> processLauncher_;
@@ -397,6 +405,9 @@ private:
     };
     std::map<int,PendingStartup> pendingStartup_;
     bool startupAutomation_ = false;
+    bool started_ = false,startupCheckPending_ = false,automaticRun_ = false;
+    UpdateClient::Transport updateTransport_;
+    void CheckUpdates(int phase);
     struct FunctionExport { std::string path; std::unique_ptr<NavigationJob> job; };
     std::vector<FunctionExport> startupExports_;
     std::shared_ptr<FunctionParser> ExportParser(const std::string &language,std::string &error);

@@ -77,5 +77,20 @@ int NativeEditor::FormatRange(bool draw,int begin,int end,wxDC *dc,wxDC *measure
     Sci_RangeToFormatFull range{dc ? dc->GetHandle() : nullptr,measure ? measure->GetHandle() : nullptr,
         {render.x,render.y,render.GetRight()+1,render.GetBottom()+1},
         {page.x,page.y,page.GetRight()+1,page.GetBottom()+1},{begin,end}};
-    return SendMsg(SCI_FORMATRANGEFULL,draw,reinterpret_cast<intptr_t>(&range));
+    // Scintilla changes text alignment to TA_BASELINE even when measuring.
+    // Restore both borrowed DCs before wx draws the page header and footer.
+    const HDC output = dc ? static_cast<HDC>(dc->GetHandle()) : nullptr;
+    const HDC metrics = measure ? static_cast<HDC>(measure->GetHandle()) : nullptr;
+    const int outputState = output ? ::SaveDC(output) : 0;
+    const int metricsState = metrics && metrics != output ? ::SaveDC(metrics) : 0;
+    // wxMSW adds the device origin in wxDC only. Give the native formatter
+    // the same page margins, otherwise its body can cover the page header.
+    if (outputState) {
+        const auto origin = dc->GetDeviceOrigin();
+        ::OffsetViewportOrgEx(output,origin.x,origin.y,nullptr);
+    }
+    const auto next = SendMsg(SCI_FORMATRANGEFULL,draw,reinterpret_cast<intptr_t>(&range));
+    if (metricsState) ::RestoreDC(metrics,metricsState);
+    if (outputState) ::RestoreDC(output,outputState);
+    return next;
 }

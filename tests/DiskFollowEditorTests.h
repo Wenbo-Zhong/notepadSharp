@@ -12,7 +12,9 @@ inline void runDiskFollowEditorTests(const std::filesystem::path &temp) {
     std::string model;
     for (int n = 0;n < 12000;++n) model += "日志 "+std::to_string(n)+" abcdefghijklmnop\n";
     writeLog(model,false);
-    wxFrame parent(nullptr,wxID_ANY,"Paged follow"); parent.SetClientSize(1100,820); parent.Show();
+    wxFrame parent(nullptr,wxID_ANY,"Paged follow");
+    // Keep the short log lines on one display row even after splitting at high DPI.
+    parent.SetClientSize(parent.FromDIP(wxSize(1100,820))); parent.Show();
     auto await = [](DiskEditorFrame &frame,const std::function<bool()> &ready = {}) {
         const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(30);
         do {
@@ -22,7 +24,8 @@ inline void runDiskFollowEditorTests(const std::filesystem::path &temp) {
         } while (std::chrono::steady_clock::now() < deadline);
         require(false,"paged follow UI finishes pending work");
     };
-    DiskEditorFrame frame(&parent,path.u8string(),(root/"cache").u8string()); frame.Show(); await(frame);
+    DiskEditorFrame frame(&parent,path.u8string(),(root/"cache").u8string());
+    frame.SetSize(parent.GetClientSize()); frame.Show(); await(frame);
     frame.dispatchCommand(CmdMonitorFile); await(frame);
     require(frame.following() && frame.editor()->send(SCI_GETREADONLY) &&
         frame.selectionCaret() == model.size(),"main command starts paged read-only tail");

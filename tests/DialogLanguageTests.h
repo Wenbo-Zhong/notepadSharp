@@ -214,6 +214,7 @@ inline void runDialogLanguageTests(const std::filesystem::path &temp) {
     require(!validateSettings(invalidUtf8),"dialog text validates UTF-8 before persistence");
     std::ifstream saved(persisted,std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>(saved),{}};
+    saved.close(); // Release the destination before replacing the fixture on Windows.
     const auto section = bytes.find("DialogTranslations1\n");
     require(section != std::string::npos && writeFileAtomic(persisted,bytes.substr(0,section)+
         "DialogTranslations1\n2\n\"Find\"\n0\n0\n0\n\"Find\"\n0\n0\n0\n",error),

@@ -395,7 +395,7 @@ inline void runNativeLanguageTests(const std::filesystem::path &temp) {
                 if (button->GetLabel()=="刷新") previewRefresh=button;
                 if (button->GetLabel()=="导出 HTML") previewSave=button;
             }
-        require(previewRefresh && previewSave && previewRefresh->GetPosition().x<previewSave->GetPosition().x,
+        require(previewRefresh && previewSave && previewRefresh->GetScreenPosition().x<previewSave->GetScreenPosition().x,
             "actual live preview initially follows the main window's LTR interface");
         const auto originalDoc = frame.app_.activeDocument(); auto *views = frame.docs_.at(originalDoc);
         views->primary()->send(SCI_SETBIDIRECTIONAL,SC_BIDIRECTIONAL_R2L);
@@ -426,7 +426,7 @@ inline void runNativeLanguageTests(const std::filesystem::path &temp) {
             disk->views()->secondary()->send(SCI_GETBIDIRECTIONAL) == SC_BIDIRECTIONAL_R2L,
             "actual RTL language import preserves existing ordinary and paged per-view directions");
         require(preview.GetLayoutDirection()==wxLayout_RightToLeft &&
-            previewRefresh->GetPosition().x>previewSave->GetPosition().x && preview.exportHtml()==previewHtml,
+            previewRefresh->GetScreenPosition().x>previewSave->GetScreenPosition().x && preview.exportHtml()==previewHtml,
             "actual language import immediately lays out the open preview in RTL while retaining rendered content");
         for (size_t n = 0;n < 3;++n) {
             auto *panel = frame.projectPanels_[n]; auto *tree = panel->tree(); wxTreeItemIdValue cookie;
@@ -1188,7 +1188,7 @@ inline void runNativeLanguageTests(const std::filesystem::path &temp) {
             fresh->primary()->send(SCI_GETBIDIRECTIONAL) == SC_BIDIRECTIONAL_R2L,
             "switching interface back to LTR retains existing document direction");
         require(preview.GetLayoutDirection()==wxLayout_LeftToRight &&
-            previewRefresh->GetPosition().x<previewSave->GetPosition().x && preview.exportHtml()==previewHtml,
+            previewRefresh->GetScreenPosition().x<previewSave->GetScreenPosition().x && preview.exportHtml()==previewHtml,
             "actual settings publication restores the open preview's LTR geometry and complete rendered document");
         frame.app_.checkpoint();
         for (const auto &doc : frame.app_.documents()) frame.send(doc.id,SCI_SETSAVEPOINT,0,0);

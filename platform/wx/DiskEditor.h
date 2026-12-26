@@ -352,7 +352,7 @@ public:
                 e.Skip();
             });
             view->Bind(wxEVT_CHAR,[this](wxKeyEvent &e) {
-                const auto character = e.GetUnicodeKey();
+                const auto character = editorCharacter(e);
                 const auto selected = selectionRange();
                 const bool remoteSelection = selectionValid_ &&
                     (selected.begin < page_.begin || selected.end > page_.end);

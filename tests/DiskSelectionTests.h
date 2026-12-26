@@ -395,6 +395,13 @@ void runDiskSelectionTests(const std::filesystem::path &root,wxWindow *parent,Wa
                 event.m_leftDown = type != wxEVT_LEFT_UP;
 #ifdef __WXOSX_COCOA__
                 nativeEditorSelectionClick(control,event.m_x,event.m_y,true,type == wxEVT_LEFT_DCLICK ? 2 : 1);
+#elif defined(__WXMSW__)
+                // wx ProcessEvent alone bypasses Scintilla's native mouse handler.
+                // Scintilla detects a double click from two consecutive downs.
+                const auto hwnd = static_cast<HWND>(control->GetHandle());
+                const auto point = MAKELPARAM(event.m_x,event.m_y);
+                ::SendMessageW(hwnd,WM_LBUTTONDOWN,MK_CONTROL|MK_LBUTTON,point);
+                ::SendMessageW(hwnd,WM_LBUTTONUP,MK_CONTROL,point);
 #else
                 control->GetEventHandler()->ProcessEvent(event);
                 event.SetEventType(wxEVT_LEFT_UP); event.m_leftDown = false;
@@ -402,17 +409,29 @@ void runDiskSelectionTests(const std::filesystem::path &root,wxWindow *parent,Wa
 #endif
             }
         };
-#ifdef __WXOSX_COCOA__
+#if defined(__WXOSX_COCOA__) || defined(__WXMSW__)
         // Align the native engines' word-selection anchor before this trial;
         // earlier isolated clicks ran only on the paged control.
         for (auto *control : {frame.editor(),reference.editors[reference.current-1]}) {
             const auto position = control == frame.editor() ? clickLocal : clickNative;
             control->send(SCI_SETFIRSTVISIBLELINE,control->send(SCI_VISIBLEFROMDOCLINE,control->send(SCI_LINEFROMPOSITION,position)));
+#ifdef __WXMSW__
+            control->send(SCI_SETXOFFSET,0);
+            const auto hwnd = static_cast<HWND>(control->GetHandle());
+            const auto point = MAKELPARAM(control->send(SCI_POINTXFROMPOSITION,0,position),
+                control->send(SCI_POINTYFROMPOSITION,0,position)+2);
+            ::SendMessageW(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,point);
+            ::SendMessageW(hwnd,WM_LBUTTONUP,0,point);
+#else
             nativeEditorSelectionClick(control,control->send(SCI_POINTXFROMPOSITION,0,position),
                 control->send(SCI_POINTYFROMPOSITION,0,position)+2,false,1);
+#endif
         }
         select();
         std::this_thread::sleep_for(std::chrono::milliseconds(550));
+#ifdef __WXMSW__
+        wxYieldIfNeeded();  // Advance the message time used for double-click detection.
+#endif
 #endif
         nativeMouse(wxEVT_LEFT_DOWN);
         compare();

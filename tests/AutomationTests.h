@@ -38,7 +38,7 @@ inline void runAutomationTests(const std::filesystem::path &temp) {
         h.text("item7"); a.onCommand(CmdMacroPlay);
         require(h.text()=="item[7]","macro rejects exit, which is not in the original recorder allowlist, and keeps the previous macro");
         h.openPath=(temp/"legacy-action.nsm").u8string();
-        std::ofstream(h.openPath)<<"NotepadSharpMacro1\n1\n"<<SCI_REPLACESEL<<" 0 0 \"legacy\"\n";
+        std::ofstream(h.openPath,std::ios::binary)<<"NotepadSharpMacro1\r\n1\r\n"<<SCI_REPLACESEL<<" 0 0 \"legacy\"\r\n";
         a.onCommand(CmdMacroLoad); h.text(""); a.onCommand(CmdMacroPlay);
         require(h.text()=="legacy","version 1 macro remains compatible");
         require(a.deleteNamedMacro("括号编号") && a.macroNames().empty(),"named macro deletion persists");

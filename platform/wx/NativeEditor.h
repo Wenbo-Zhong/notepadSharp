@@ -10,6 +10,19 @@
 
 wxDECLARE_EVENT(NS_EVT_NATIVE_FILES,wxStyledTextEvent);
 
+inline int editorCharacter(const wxKeyEvent &event) {
+#ifdef __WXMSW__
+#if wxCHECK_VERSION(3,3,4)
+    // GetUnicodeKey() is limited to one UTF-16 code unit on Windows.
+    if (const auto cp = event.GetUnicodeChar().GetValue()) return static_cast<int>(cp);
+#endif
+    // Synthetic character events from paged editing carry the scalar in the key code.
+    const int code = event.GetKeyCode();
+    if (code > 0xffff && code <= 0x10ffff && (code & 0xffff) == event.GetUnicodeKey()) return code;
+#endif
+    return event.GetUnicodeKey();
+}
+
 // wxString cannot carry malformed UTF-8. Keep native notification bytes owned
 // for synchronous observers and for any cloned event, including embedded NULs.
 class NativeEditorEvent final : public wxStyledTextEvent {

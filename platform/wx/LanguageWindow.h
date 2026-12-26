@@ -99,16 +99,23 @@ private:
     // Native message and file dialogs have no HWND before ShowModal. wxMSW
     // renders these dialogs using the owner's direction, and the modal hook
     // needs to be able to query their requested direction before creation.
-    wxLayoutDirection pendingDirection_ = wxLayout_Default;
+    wxLayoutDirection requestedDirection_ = wxLayout_Default;
+    void syncLayoutDirection() {
+        if (!this->GetHandle()) return;
+        const auto direction = requestedDirection_ == wxLayout_Default
+            ? interfaceLayoutDirection(this->GetParent()) : requestedDirection_;
+        if (direction != wxLayout_Default && Base::GetLayoutDirection() != direction)
+            Base::SetLayoutDirection(direction);
+    }
 public:
     wxLayoutDirection GetLayoutDirection() const override {
         if (this->GetHandle()) return Base::GetLayoutDirection();
-        if (pendingDirection_ != wxLayout_Default) return pendingDirection_;
+        if (requestedDirection_ != wxLayout_Default) return requestedDirection_;
         return interfaceLayoutDirection(this->GetParent());
     }
     void SetLayoutDirection(wxLayoutDirection direction) override {
-        if (this->GetHandle()) Base::SetLayoutDirection(direction);
-        else pendingDirection_ = direction;
+        requestedDirection_ = direction;
+        syncLayoutDirection();
     }
 #endif
 public:
@@ -160,6 +167,12 @@ private:
 #endif
 #ifndef __WXOSX_COCOA__
     bool Layout() override {
+#ifdef __WXMSW__
+        // wxMSW copies the owner's RTL style only at creation. A native
+        // container may still have its old style after a language change.
+        if (this->IsTopLevel() && this->GetParent() && requestedDirection_ == wxLayout_Default)
+            syncLayoutDirection();
+#endif
         interfaceDesign_.apply(this,InterfaceSettings());
         if (const auto *settings = InterfaceSettings()) translateControls(this,*settings);
         return Base::Layout();

@@ -126,7 +126,8 @@ protected:
     bool TryBefore(wxEvent &event) override {
         if (event.GetEventType() == wxEVT_CHAR && (keyboardOptions_&NS_KEYBOARD_BLOCK_C0)) {
             const auto &key = static_cast<wxKeyEvent &>(event);
-            const auto character = key.GetUnicodeKey() == WXK_NONE ? key.GetKeyCode() : key.GetUnicodeKey();
+            const auto unicode = editorCharacter(key);
+            const auto character = unicode == WXK_NONE ? key.GetKeyCode() : unicode;
             if ((character >= 0 && character <= 31) || character == 127) return true;
         }
         if (event.GetEventType() == wxEVT_KEY_DOWN && (keyboardOptions_&NS_KEYBOARD_COLUMN_TO_MULTI)) {

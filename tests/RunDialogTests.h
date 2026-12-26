@@ -106,7 +106,12 @@ inline void runRunDialogTests(const std::filesystem::path &temp) {
                     ctrl->SetValue(true);
                     wxCommandEvent changed(wxEVT_CHOICE,key->GetId()); key->GetEventHandler()->ProcessEvent(changed);
                     wxCommandEvent save(wxEVT_BUTTON,wxID_OK); dialog->GetEventHandler()->ProcessEvent(save);
-                    require(!dialog->IsModal(),"accepting the macro publishes its shortcut and closes the dialog");
+#ifndef __WXMSW__
+                    require(!dialog->IsModal(),"accepting the macro closes the modal dialog");
+#endif
+                    // wxMSW leaves the nested modal loop after this callback returns.
+                    require(!dialog->IsShown() && dialog->GetReturnCode() == wxID_OK,
+                        "accepting the macro publishes its shortcut and closes the dialog");
                 } catch (...) { failure = std::current_exception(); if (dialog && dialog->IsModal()) dialog->EndModal(wxID_CANCEL); }
             });
             menu(CmdMacroName); if (failure) std::rethrow_exception(failure);

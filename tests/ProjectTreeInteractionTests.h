@@ -32,7 +32,15 @@ inline void runProjectTreeInteractionTests(ProjectTreePanel &panel,const std::fi
     };
     const auto key=[&](int code,bool control=false) {
         wxKeyEvent event(wxEVT_KEY_DOWN); event.m_keyCode=code; event.SetControlDown(control); event.SetEventObject(tree);
-        tree->GetEventHandler()->ProcessEvent(event); wxYieldIfNeeded(); wxTheApp->ProcessPendingEvents();
+#ifdef __WXMSW__
+        // wxTreeCtrl converts native WM_KEYDOWN to a tree event before dispatch.
+        wxTreeEvent treeEvent(wxEVT_TREE_KEY_DOWN,tree);
+        treeEvent.SetKeyEvent(event);
+        tree->GetEventHandler()->ProcessEvent(treeEvent);
+#else
+        tree->GetEventHandler()->ProcessEvent(event);
+#endif
+        wxYieldIfNeeded(); wxTheApp->ProcessPendingEvents();
     };
     select("Alpha");
 #if defined(__WXOSX_COCOA__) && wxCHECK_VERSION(3,3,4)

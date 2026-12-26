@@ -96,12 +96,22 @@ inline void runViewParityTests(const std::filesystem::path &root) {
     const auto large = root/"remote-level-fold.py";
     require(writeFileAtomic(large.u8string(),text,error),"write remote Python fold fixture");
     DiskEditorFrame frame(&parent,large.u8string(),(root/"remote-fold-cache").u8string(),false,false,0,1,&app);
-    awaitDiskEditorFrame(frame);
-    frame.dispatchCommand(CmdFoldLevel2); awaitDiskEditorFrame(frame);
+    const auto waitForFolds = [&] {
+#ifdef __WXMSW__
+        // A poll over 1600 folds can outlast the 50 ms timer. Yielding until
+        // all timers drain can then starve both the poll and its deadline.
+        // Pump the UI and call the same poll explicitly once per iteration.
+        waitForDiskEditorFrame(frame,[] { wxEventLoopBase::GetActive()->YieldFor(wxEVT_CATEGORY_UI); });
+#else
+        awaitDiskEditorFrame(frame);
+#endif
+    };
+    waitForFolds();
+    frame.dispatchCommand(CmdFoldLevel2); waitForFolds();
     const auto state = frame.sessionState();
     require(state.views[0].folds.size() == 1600 && state.views[0].folds.back().line > 9000 &&
         frame.editor()->send(SCI_GETLENGTH) <= DiskDocument::PageBytes,"paged layer folding includes remote headings without full GUI text");
-    frame.dispatchCommand(CmdUnfoldLevel2); awaitDiskEditorFrame(frame);
+    frame.dispatchCommand(CmdUnfoldLevel2); waitForFolds();
     require(frame.sessionState().views[0].folds.empty(),"paged layer unfolding clears matching global folds");
 #ifdef __WXOSX_COCOA__
     frame.setSelection(60000,80000); awaitDiskEditorFrame(frame);

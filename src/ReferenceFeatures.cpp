@@ -1,4 +1,5 @@
 #include "App.h"
+#include "AtomicFile.h"
 #include "TextStatistics.h"
 #include "DocumentSummary.h"
 #include "SummarySelections.h"
@@ -446,12 +447,17 @@ bool App::reloadDocument(Doc &document,const std::string &forcedEncoding,bool di
             "放弃当前修改，重新载入磁盘文件？"),displayName(*doc));
         if (choice == SaveChoice::Cancel || (choice == SaveChoice::Save && !save(*doc,false))) return false;
     }
-    std::ifstream in(fs::u8path(doc->path), std::ios::binary);
-    if (!in) {
-        host_.alert("无法重新读取文件，当前内容保留。");
+    std::string bytes, text, encoding, error;
+    std::error_code ec;
+    const auto size = fs::file_size(fs::u8path(doc->path),ec);
+    if (!ec && size > fullTextLimit) {
+        host_.alert("文件已超过 128 MiB，当前内容保留。请使用分页编辑。");
         return false;
     }
-    std::string bytes((std::istreambuf_iterator<char>(in)), {}), text, encoding, error;
+    if (!readFileBounded(doc->path,fullTextLimit,bytes,error)) {
+        host_.alert(error+" 当前内容保留。");
+        return false;
+    }
     // Resetting an original explicit charset disables statistics, while keeping BOM authority.
     const bool bom = bytes.compare(0,3,"\xef\xbb\xbf") == 0 || bytes.compare(0,2,"\xff\xfe") == 0 ||
         bytes.compare(0,2,"\xfe\xff") == 0 || bytes.compare(0,4,std::string("\0\0\xfe\xff",4)) == 0;
@@ -460,7 +466,7 @@ bool App::reloadDocument(Doc &document,const std::string &forcedEncoding,bool di
     const bool decoded = (!outputEncoding.empty() && bom) ? TextEncoding::decode(bytes,text,encoding,error) :
         inputEncoding.empty() ? decodeWithPreferences(bytes,settings_,text,encoding,error) :
         TextEncoding::decodeAs(bytes,inputEncoding,text,error);
-    if (in.bad() || !decoded) {
+    if (!decoded) {
         host_.alert(error.empty() ? "文件读取失败。" : error);
         return false;
     }
@@ -471,14 +477,45 @@ bool App::reloadDocument(Doc &document,const std::string &forcedEncoding,bool di
         encoding = outputEncoding;
     }
     const auto views = host_.sessionViews(doc->id);
-    send(SCI_SETREADONLY, 0);
+    const auto previousLength = send(SCI_GETLENGTH);
+    const auto previousUndo = send(SCI_GETUNDOCURRENT);
+    const auto wasModified = doc->modified;
+    send(SCI_SETSTATUS,SC_STATUS_OK);
+    send(SCI_ALLOCATE,text.size());
+    if (send(SCI_GETSTATUS) != SC_STATUS_OK) {
+        send(SCI_SETSTATUS,SC_STATUS_OK);
+        host_.alert("没有足够的内存重新载入文件，当前内容保留。");
+        return false;
+    }
+    // Preserve the previous bytes until Scintilla confirms the entire replacement.
+    send(SCI_SETREADONLY,0);
+    send(SCI_BEGINUNDOACTION);
+    send(SCI_CLEARALL);
+    send(SCI_ADDTEXT,text.size(),reinterpret_cast<intptr_t>(text.data()));
+    send(SCI_ENDUNDOACTION);
+    if (send(SCI_GETSTATUS) != SC_STATUS_OK || send(SCI_GETLENGTH) != intptr_t(text.size())) {
+        send(SCI_SETSTATUS,SC_STATUS_OK);
+        if (send(SCI_GETUNDOCURRENT) > previousUndo) send(SCI_UNDO);
+        const bool restored = send(SCI_GETSTATUS) == SC_STATUS_OK &&
+            send(SCI_GETLENGTH) == previousLength && send(SCI_GETUNDOCURRENT) == previousUndo;
+        doc->modified = wasModified || !restored;
+        if (!restored) {
+            doc->diskChanged = true;
+            doc->savedDiskHashKnown = false;
+            doc->userReadOnly = true;
+        }
+        host_.restoreReloadViews(doc->id,views);
+        applyReadOnly(*doc);
+        touchTitles();
+        host_.alert(restored ? "无法载入完整文件，原编辑内容已保留。" :
+            "无法完整恢复编辑内容，已设为只读。请检查原文件和历史版本。");
+        return false;
+    }
     doc->encoding = encoding;
     doc->originalCharset = outputEncoding.empty() && TextEncoding::codecName(encoding).compare(0,4,"UTF-") != 0 &&
         (!inputEncoding.empty() || settings_.detectEncoding);
     doc->savedEncoding = encoding;
     doc->savedDiskHash = diskHash(bytes); doc->savedDiskHashKnown = true;
-    send(SCI_CLEARALL);
-    send(SCI_ADDTEXT, text.size(), reinterpret_cast<intptr_t>(text.data()));
     send(SCI_EMPTYUNDOBUFFER);
     send(SCI_SETSAVEPOINT);
     doc->modified = false; doc->deferredReload = false; doc->absentPlaceholder = false;

@@ -6,7 +6,7 @@
 wxDEFINE_EVENT(NS_EVT_NATIVE_FILES,wxStyledTextEvent);
 
 void NativeEditor::defaultCharacter(wxKeyEvent &event) {
-    const auto character = event.GetUnicodeKey();
+    const auto character = editorCharacter(event);
     if (nativeCharacterActive() || character == WXK_NONE || character < 0) { event.Skip(); return; }
     const wxString text{wxUniChar(static_cast<unsigned>(character))};
     const auto bytes = text.ToUTF8();

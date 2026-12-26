@@ -10,13 +10,13 @@
 #include "DiskSelectionTests.h"
 #include "DiskCommandTests.h"
 
-inline void awaitDiskEditorFrame(DiskEditorFrame &frame) {
+inline void waitForDiskEditorFrame(DiskEditorFrame &frame,void (*pumpEvents)()) {
     const auto started = std::chrono::steady_clock::now();
     // The 300-input regression drains a sequence of native transactions.
     // Use the same aggregate deadline for isolated and full-suite execution.
     const auto deadline = started+std::chrono::seconds(30);
     while (frame.busy() && std::chrono::steady_clock::now() < deadline) {
-        wxYieldIfNeeded(); frame.poll();
+        pumpEvents(); frame.poll();
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
@@ -24,6 +24,10 @@ inline void awaitDiskEditorFrame(DiskEditorFrame &frame) {
         "[disk-ui-wait] input=%s elapsed=%.2fs busy=%d syntax=%d worker-done=%d\n",
         frame.input().c_str(),elapsed,frame.busy(),frame.analysingSyntax(),frame.backgroundDone());
     require(!frame.busy(),"disk frame finishes background task without blocking GUI");
+}
+
+inline void awaitDiskEditorFrame(DiskEditorFrame &frame) {
+    waitForDiskEditorFrame(frame,[] { wxYieldIfNeeded(); });
 }
 
 inline void runDiskEditorTests(const std::filesystem::path &temp,bool navigationOnly = false,bool publicationOnly = false,
@@ -698,9 +702,9 @@ inline void runDiskEditorTests(const std::filesystem::path &temp,bool navigation
             "hex parser rejects partial or invalid bytes and accepts whitespace");
     struct RoutedHost : TestHost {
         std::vector<std::string> routed;
-        bool openSpecialFile(const std::string &path) override {
-            if (!needsDiskDocument(path)) return false;
-            routed.push_back(path); return true;
+        OpenRoute routeOpen(const std::string &path,bool) override {
+            if (!needsDiskDocument(path)) return OpenRoute::Ordinary;
+            routed.push_back(path); return OpenRoute::Handled;
         }
     };
     {

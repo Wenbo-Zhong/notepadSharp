@@ -96,15 +96,19 @@ inline void runDiskViewportTests(const std::filesystem::path &temp) {
         view->send(SCI_SETWRAPMODE,SC_WRAP_WORD); view->send(SCI_SETWRAPINDENTMODE,SC_WRAPINDENT_INDENT);
         view->send(SCI_SETTABWIDTH,4); view->send(SCI_SETINDENT,4);
         view->send(SCI_SETMARGINLEFT,0,0); view->send(SCI_SETMARGINRIGHT,0,0);
-        for (int margin = 0;margin < 5;++margin)
-            reference->send(SCI_SETMARGINWIDTHN,margin,wrapped.editor()->send(SCI_GETMARGINWIDTHN,margin));
     }
     reference->send(SCI_SETTEXT,0,reinterpret_cast<intptr_t>(complex.data()));
     reference->Refresh(); wxYieldIfNeeded();
     wrapped.scrollTo(1300); await(wrapped);
+    // The paged view recomputes its line-number margin after the font change.
+    for (int margin = 0;margin < 5;++margin)
+        reference->send(SCI_SETMARGINWIDTHN,margin,wrapped.editor()->send(SCI_GETMARGINWIDTHN,margin));
     NSLayoutStamp refStamp,diskStamp;
     reference->send(NS_SCI_GETLAYOUTSTAMP,0,reinterpret_cast<intptr_t>(&refStamp));
     wrapped.editor()->send(NS_SCI_GETLAYOUTSTAMP,0,reinterpret_cast<intptr_t>(&diskStamp));
+    require(refStamp.width == diskStamp.width,"full and paged native controls have the same text width");
+    // Complete pending wraps synchronously even if wxYield did not deliver a paint.
+    reference->send(SCI_ENSUREVISIBLE,reference->send(SCI_GETLINECOUNT)-1);
     std::fprintf(stderr,"[layout] compare cache=%llu full=%ld+%ld+%ld widths=%d/%d stamps=%llu/%llu\n",
         (unsigned long long)wrapped.screenLayout()->rowCount(),
         long(reference->send(SCI_WRAPCOUNT,0)),long(reference->send(SCI_WRAPCOUNT,1)),long(reference->send(SCI_WRAPCOUNT,2)),
@@ -202,6 +206,7 @@ inline void runDiskViewportTests(const std::filesystem::path &temp) {
     reference->send(SCI_ADDTABSTOP,0,50); reference->send(SCI_ADDTABSTOP,0,150);
     reference->Refresh(); wxYieldIfNeeded();
     reference->send(NS_SCI_CAPTURELAYOUT,7,reinterpret_cast<intptr_t>(&native));
+    reference->send(SCI_ENSUREVISIBLE,reference->send(SCI_GETLINECOUNT)-1);
     NSLineLayout measured; std::exception_ptr failed;
     std::thread measureWorker([&] { try { measured = native->measure(styled,styles,7); } catch (...) { failed = std::current_exception(); } });
     measureWorker.join(); if (failed) std::rethrow_exception(failed);

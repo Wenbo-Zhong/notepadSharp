@@ -83,7 +83,20 @@ inline void runSelectionParityTests(const std::filesystem::path &root) {
         require(wxTheClipboard->Open(),"read colored mark clipboard");
         wxTextDataObject clipboard; require(wxTheClipboard->GetData(clipboard),"colored marks copied");
         wxTheClipboard->Close();
-        require(clipboard.GetText() == wxTextBuffer::Translate("word\r\nWORD\r\nword\r\nWord\r\nword\r\n"),
+        // wxMSW exports CRLF but wxTextDataObject normalizes it to LF on read.
+        const wxString marked = "word\r\nWORD\r\nword\r\nWord\r\nword\r\n";
+#ifdef __WXMSW__
+        require(::OpenClipboard(nullptr),"inspect native marked text");
+        const auto handle = ::GetClipboardData(CF_UNICODETEXT);
+        const auto *native = handle ? static_cast<const wchar_t *>(::GlobalLock(handle)) : nullptr;
+        const bool exact = native && marked == native;
+        if (native) ::GlobalUnlock(handle);
+        ::CloseClipboard();
+        require(exact,"native marked copy preserves CRLF separators");
+        require(clipboard.GetText() == wxTextBuffer::Translate(marked,wxTextFileType_Unix),
+#else
+        require(clipboard.GetText() == wxTextBuffer::Translate(marked),
+#endif
             "marked copy preserves original separators through native clipboard newline conversion");
         FindRequest query; query.find = "WORD"; query.cancelled = false;
         app.incrementalFind(query,0,true); frame.incrementalFind(query,raw(0),true); awaitDiskEditorFrame(frame);

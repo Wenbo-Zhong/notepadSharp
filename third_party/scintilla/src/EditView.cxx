@@ -219,7 +219,7 @@ bool EditView::LinesOverlap() const noexcept {
 }
 
 void EditView::SetLayoutThreads(unsigned int threads) noexcept {
-	maxLayoutThreads = std::clamp(threads, 1U, std::thread::hardware_concurrency());
+	maxLayoutThreads = std::clamp(threads, 1U, std::max(1U, std::thread::hardware_concurrency()));
 }
 
 unsigned int EditView::GetLayoutThreads() const noexcept {

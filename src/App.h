@@ -159,9 +159,10 @@ enum Command : int {
     CmdOriginalEncodingBase = 3000,
     CmdOriginalWindowTabBase = 4000,
     CmdOriginalWindowTabLast = CmdOriginalWindowTabBase+39,
-    CmdBatchRules = 9000, CmdBatchRename, CmdBatchEncoding, CmdCycleSave, CmdCopyLink, CmdMinimizeToTray
+    CmdBatchRules = 9000, CmdBatchRename, CmdBatchEncoding, CmdCycleSave, CmdCopyLink, CmdMinimizeToTray, CmdFileAssociations
 };
 
+enum class OpenRoute { Ordinary, FullText, Handled, Cancelled };
 enum class SaveChoice { Save, Discard, Cancel };
 enum class SaveAllChoice { Save, SaveWithoutAsking, Cancel };
 
@@ -302,7 +303,7 @@ public:
         const auto path=promptOpenPath();
         return path.empty()?std::vector<std::string>{}:std::vector<std::string>{path};
     }
-    virtual bool openSpecialFile(const std::string &) { return false; }
+    virtual OpenRoute routeOpen(const std::string &,bool) { return OpenRoute::Ordinary; }
     virtual void focusSpecialFile(const std::string &) {}
     virtual bool hasSpecialEditors() const { return false; }
     virtual std::vector<DocumentInfo> specialDocuments() const { return {}; }
@@ -483,6 +484,7 @@ public:
     std::string documentEncoding(int id) { const auto *doc = findDoc(id); return doc ? doc->encoding : std::string(); }
     ToolContext toolContext(const std::string &workspace = {});
     bool canWriteState() const { return stateLock_ != -1; }
+    bool recordUpdateDate(int date);
     const FindRequest &searchRequest() const { return find_; }
     const SearchHistory &searchHistory() const { return searchHistory_; }
     void adoptSearchHistory(const SearchHistory &history);
@@ -570,7 +572,8 @@ public:
     bool monitoring() const;
     void enableMonitoringMode();
     void saveModifiedFilesOnTimer();
-    void openPath(const std::string &path);
+    void openPath(const std::string &path,bool interactive = true);
+    static constexpr uint64_t fullTextLimit = 128ull*1024*1024;
     void onCommand(Command command);
     void onNotify(int doc, const SCNotification *notification);
     void onTabChanged(int doc);

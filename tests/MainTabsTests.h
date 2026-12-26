@@ -1,5 +1,6 @@
 #pragma once
 #include "NppCommands.h"
+#include "NppPreferences.h"
 #include <wx/modalhook.h>
 #include "MainFrame.h"
 #include "WxStrings.h"
@@ -87,14 +88,36 @@ inline void runWindowTabParityTests(const std::filesystem::path &temp) {
     {
         const int id = ids[1];
         const auto file = W(frame.app_.documentPath(id));
-        require(!frame.app_.settings().docPeekOnTab && file.EndsWith("file2.txt") &&
+        require(!frame.app_.settings().docPeekOnTab && !frame.app_.settings().docPeekOnMap && file.EndsWith("file2.txt") &&
             frame.TabToolTip(id,"file2.txt") == file,"tab preview is off by default and preserves the path");
         SettingsDialog dialog(&frame,frame.app_.settings(),{});
         auto *peek = dynamic_cast<wxCheckBox *>(dialog.FindWindowByName("doc_peek_on_tab",&dialog));
-        require(peek && !peek->GetValue(),"tab preferences expose the document preview option");
+        auto *mapPeek = dynamic_cast<wxCheckBox *>(dialog.FindWindowByName("doc_peek_on_map",&dialog));
+        require(peek && !peek->GetValue() && mapPeek && !mapPeek->GetValue(),"separate tab and map preview checkboxes");
+        pugi::xml_document xml; EditorSettings imported,loaded; NppImportReport report;
+        const auto prefs = (root/"map-preview.settings").u8string();
+        require(xml.load_string(R"(<GUIConfigs><GUIConfig name="MISC" docPeekOnTab="no" docPeekOnMap="yes"/></GUIConfigs>)") &&
+            readNppPreferences(xml.child("GUIConfigs"),imported,report,error) && report.omitted.empty() &&
+            saveSettings(prefs,imported) && loadSettings(prefs,loaded) && !loaded.docPeekOnTab && loaded.docPeekOnMap,
+            "map preview imports and persists independently of text preview");
+        mapPeek->SetValue(true);
+        auto settings = frame.app_.settings(); settings.docPeekOnMap = dialog.result().docPeekOnMap;
+        require(settings.docPeekOnMap && frame.app_.setSettings(settings),"enable map preview only");
+        auto *owner = frame.Views(ids[0]);
+        auto *map = owner->documentMap();
+        auto *editor = frame.Views(id)->primary();
+        owner->setMap(false); frame.PreviewTabMap(id);
+        require(!owner->mapShown() && map->GetDocPointer() == owner->primary()->GetDocPointer(),
+            "hover never opens a hidden map");
+        owner->setMap(true); frame.PreviewTabMap(id);
+        require(map->GetDocPointer() == editor->GetDocPointer() && frame.TabToolTip(id,"file2.txt") == file,
+            "map-only preview keeps the path tooltip");
+        frame.PreviewTabMap(ids[0]);
+        require(map->GetDocPointer() == owner->primary()->GetDocPointer(),"hovering the active tab restores the map");
         peek->SetValue(true);
-        auto settings = frame.app_.settings(); settings.docPeekOnTab = dialog.result().docPeekOnTab;
+        settings.docPeekOnTab = dialog.result().docPeekOnTab;
         require(settings.docPeekOnTab && frame.app_.setSettings(settings),"enable tab preview");
+        owner->setMap(true);
         wxTheApp->Yield(true); frame.Layout();
         auto *control = book->GetActiveTabCtrl();
         require(control != nullptr,"active group has a native tab strip");
@@ -103,10 +126,15 @@ inline void runWindowTabParityTests(const std::filesystem::path &temp) {
         require(index != wxNOT_FOUND,"inactive document has a native tab");
         const auto rect = control->GetPage(index).rect;
         const wxPoint point(rect.x+rect.width/2,rect.y+rect.height/2);
-        auto *editor = frame.Views(id)->primary();
         const std::string draft = "\r\n\t中文😀\rthird\nfourth\nfifth\nsixth\nseventh\n"+std::string(2010,'a')+"😀\nhidden";
         editor->send(SCI_APPENDTEXT,draft.size(),reinterpret_cast<intptr_t>(draft.data()));
         editor->send(SCI_SETSEL,1,4);
+        owner->primary()->send(SCI_SETSEL,2,5);
+        map->SetSelection(1,3);
+        const auto colour = map->send(SCI_STYLEGETFORE,0);
+        auto *sourceMap = frame.Views(id)->documentMap();
+        const auto oldColour = sourceMap->send(SCI_STYLEGETFORE,0);
+        sourceMap->send(SCI_STYLESETFORE,0,colour ^ 0xffffff);
         auto *focus = wxWindow::FindFocus();
         wxMouseEvent hover(wxEVT_MOTION); hover.SetPosition(point); hover.SetEventObject(control);
         control->GetEventHandler()->ProcessEvent(hover);
@@ -114,6 +142,10 @@ inline void runWindowTabParityTests(const std::filesystem::path &temp) {
         require(tip.StartsWith(file+"\n\nfile2.txt\n    中文😀\nthird") && tip.Contains("…") &&
             !tip.Contains("hidden") && tip.size() < file.size()+200,
             "native hover previews the bounded in-memory UTF-8 draft with normalized line endings");
+        require(map->GetDocPointer() == editor->GetDocPointer() && map->GetLength() == editor->GetLength() &&
+            map->send(SCI_STYLEGETFORE,0) == (colour ^ 0xffffff) &&
+            owner->primary()->send(SCI_GETANCHOR) == 2 && owner->primary()->send(SCI_GETCURRENTPOS) == 5,
+            "native hover shows live source and its syntax colours without changing the owner selection");
         require(frame.SelectedId() == ids[0] && frame.app_.activeDocument() == ids[0] &&
             wxWindow::FindFocus() == focus && editor->send(SCI_GETANCHOR) == 1 && editor->send(SCI_GETCURRENTPOS) == 4 &&
             frame.TabToolTip(ids[0],"file10.txt") == W(frame.app_.documentPath(ids[0])),
@@ -121,6 +153,11 @@ inline void runWindowTabParityTests(const std::filesystem::path &temp) {
         wxMouseEvent leave(wxEVT_LEAVE_WINDOW); leave.SetEventObject(control);
         control->GetEventHandler()->ProcessEvent(leave);
         require(!control->GetToolTip(),"leaving the native tab strip clears the preview");
+        require(map->GetDocPointer() == owner->primary()->GetDocPointer() &&
+            map->send(SCI_STYLEGETFORE,0) == colour && map->send(SCI_GETANCHOR) == 1 && map->send(SCI_GETCURRENTPOS) == 3,
+            "leaving the tab restores map document, colours and range");
+        sourceMap->send(SCI_STYLESETFORE,0,oldColour);
+        owner->setMap(false);
         editor->send(SCI_UNDO);
         require(!editor->send(SCI_GETMODIFY) && frame.TabToolTip(id,"file2.txt") == file+"\n\nfile2.txt",
             "next hover reflects undo without reading the file from disk");
@@ -225,11 +262,18 @@ inline void runWindowTabParityTests(const std::filesystem::path &temp) {
         const auto row = std::find_if(strip->rows().begin(),strip->rows().end(),[&](const auto &r) { return r.id == ids[1]; });
         require(row != strip->rows().end(),"vertical strip contains inactive document");
         const auto index = size_t(row-strip->rows().begin());
+        auto *owner = frame.Views(ids[0]); owner->setMap(true);
+        auto *map = owner->documentMap();
         strip->ScrollToRow(index); mouse(wxEVT_MOTION,bodyPoint(strip->rowRect(index)));
         require(strip->GetToolTipText() == W(frame.app_.documentPath(ids[1]))+"\n\nfile2.txt" &&
+            map->GetDocPointer() == frame.Views(ids[1])->primary()->GetDocPointer() &&
             frame.SelectedId() == ids[0] && frame.TabToolTip(diskId,"utf16.txt") == "utf16.txt",
-            "vertical hover uses the same text preview and skips paged data");
+            "vertical hover uses the same text and map previews");
         mouse(wxEVT_LEAVE_WINDOW,{}); strip->ScrollToRow(0);
+        require(map->GetDocPointer() == owner->primary()->GetDocPointer(),"vertical leave restores the map");
+        frame.PreviewTabMap(ids[1]); frame.PreviewTabMap(diskId);
+        require(map->GetDocPointer() == owner->primary()->GetDocPointer(),"paged tabs skip the shared-document preview");
+        owner->setMap(false);
     }
     mouse(wxEVT_LEFT_DOWN,bodyPoint(strip->rowRect(0)));
     mouse(wxEVT_LEFT_UP,bodyPoint(strip->rowRect(0)));
@@ -359,7 +403,7 @@ inline void runMainTabsTests(const std::filesystem::path &temp) {
     const auto root = temp/"main-tabs";
     fs::create_directories(root);
     const auto path = root/"functions.py";
-    { std::ofstream out(path); out << "def beginning():\n    pass\n" << std::string(180000,'\n') << "def ending():\n    pass\n"; }
+    { std::ofstream out(path,std::ios::binary); out << "def beginning():\n    pass\n" << std::string(180000,'\n') << "def ending():\n    pass\n"; }
     const auto stateRoot = (root/"state").u8string();
     const char *stage = "open paged notebook";
     auto await = [&](const auto &ready) {
@@ -400,7 +444,7 @@ inline void runMainTabsTests(const std::filesystem::path &temp) {
         auto *tabs = notebook(frame); require(tabs,"main document notebook exists");
         for (const auto &name : {"ordinary.txt","second.txt"}) {
             const auto file = root/name;
-            { std::ofstream out(file); out << name << '\n'; }
+            { std::ofstream out(file,std::ios::binary); out << name << '\n'; }
             frame.app_.openPath(file.u8string());
         }
         PagedSession state; state.path = path.u8string(); state.encoding = "UTF-8"; state.tabIndex = 0; state.selected = true;
@@ -579,8 +623,8 @@ inline void runMainTabsTests(const std::filesystem::path &temp) {
     {
         MainFrame frame((root/"groups-state").u8string()); frame.Show();
         const auto a = root/"group-a.txt",b = root/"group-b.txt";
-        { std::ofstream out(a); out << "A\n"; }
-        { std::ofstream out(b); out << "B\n"; }
+        { std::ofstream out(a,std::ios::binary); out << "A\n"; }
+        { std::ofstream out(b,std::ios::binary); out << "B\n"; }
         frame.app_.openPath(a.u8string()); const int aId = frame.app_.activeDocument();
         frame.app_.openPath(b.u8string()); const int bId = frame.app_.activeDocument();
         command(frame,CmdMoveOtherView);
@@ -656,8 +700,8 @@ inline void runMainTabsTests(const std::filesystem::path &temp) {
     {
         MainFrame frame((root/"batch-state").u8string()); frame.Show();
         const auto ordinary = root/"batch-ordinary.txt",paged = root/"batch-paged.txt";
-        { std::ofstream out(ordinary); out << "普通\n"; }
-        { std::ofstream out(paged); out << "分页😀\n"; }
+        { std::ofstream out(ordinary,std::ios::binary); out << "普通\n"; }
+        { std::ofstream out(paged,std::ios::binary); out << "分页😀\n"; }
         frame.app_.openPath(ordinary.u8string());
         PagedSession state; state.path = paged.u8string(); state.encoding = "UTF-8"; state.selected = true;
         frame.restorePagedSessions({state}); auto *disk = frame.diskDocs_.begin()->second;
@@ -680,13 +724,13 @@ inline void runMainTabsTests(const std::filesystem::path &temp) {
         require(error.empty() && context.file == paged.u8string() && context.workspace == root.u8string() &&
             context.line == 1 && context.column >= 1,"external tool context belongs to selected paged file");
         const auto api = root/"batch.api";
-        { std::ofstream out(api); out << "sample(value)\n"; }
+        { std::ofstream out(api,std::ios::binary); out << "sample(value)\n"; }
         std::string loadedApi;
         require(frame.app_.importApiForLanguage(disk->apiLanguage(),api.u8string(),error) &&
             frame.app_.apiForLanguage(disk->apiLanguage(),loadedApi,error) && loadedApi == "sample(value)\n",
             "paged language API uses the same validated signature store");
         const auto comparePath = root/"batch-compare.txt";
-        { std::ofstream out(comparePath); out << "合并😀\n"; }
+        { std::ofstream out(comparePath,std::ios::binary); out << "合并😀\n"; }
         FolderSnapshot snapshot; require(disk->captureFolderSnapshot(snapshot,error),error.c_str());
         DiskComparisonFrame comparison(&frame,"当前文档",comparePath.u8string(),(root/"batch-comparison-cache").u8string(),
             {},{},frame.app_.settings().resources,snapshot.disk,

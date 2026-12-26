@@ -85,8 +85,10 @@ void append(std::string &out, uint32_t cp) {
         out += static_cast<char>(0x80 | (cp & 63));
     }
 }
-std::vector<uint32_t> codepoints(const std::string &text) {
-    std::vector<uint32_t> out;
+// Validate or transcode in one pass without allocating a scalar array for
+// the entire file (one 32-bit entry per byte for ASCII input).
+template<class Emit>
+void visitCodepoints(const std::string &text,Emit emit) {
     for (size_t i = 0; i < text.size();) {
         unsigned char c = text[i++];
         uint32_t cp;
@@ -116,9 +118,11 @@ std::vector<uint32_t> codepoints(const std::string &text) {
         if ((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) || (n == 3 && cp < 0x10000) || cp > 0x10ffff ||
             (cp >= 0xd800 && cp <= 0xdfff))
             throw std::runtime_error("Invalid Unicode scalar");
-        out.push_back(cp);
+        emit(cp);
     }
-    return out;
+}
+void validateUtf8(const std::string &text) {
+    visitCodepoints(text,[](uint32_t) {});
 }
 } // namespace
 namespace TextEncoding {
@@ -202,7 +206,7 @@ Detection detect(const std::string &bytes) {
     }
     // ASCII belongs to UTF-8 as well; zero bytes may indicate BOM-less UTF-16/32.
     if (bytes.find('\0') == std::string::npos) {
-        try { codepoints(bytes); return result; } catch (const std::exception &) {}
+        try { validateUtf8(bytes); return result; } catch (const std::exception &) {}
     }
     try {
         initializeIcuData();
@@ -309,7 +313,7 @@ bool decode(const std::string &bytes, std::string &text, std::string &encoding, 
         text = bom ? bytes.substr(3) : bytes;
         encoding = bom ? "UTF-8 BOM" : "UTF-8";
         try {
-            codepoints(text);
+            validateUtf8(text);
         } catch (...) {
             if (bom)
                 throw;
@@ -331,21 +335,22 @@ bool encode(const std::string &text, const std::string &encoding, std::string &b
     bytes.clear();
     error.clear();
     try {
-        auto cps = codepoints(text);
         if (encoding == "UTF-8" || encoding == "UTF-8 BOM") {
+            validateUtf8(text);
             bytes = (encoding == "UTF-8 BOM" ? "\xef\xbb\xbf" : "") + text;
             return true;
         }
         if (encoding == "Latin-1") {
-            for (auto cp : cps) {
+            visitCodepoints(text,[&](uint32_t cp) {
                 if (cp > 255)
                     throw std::runtime_error(
                         "Character cannot be represented in Latin-1; choose UTF-8 or UTF-16");
                 bytes += static_cast<char>(cp);
-            }
+            });
             return true;
         }
         if (encoding != "UTF-16 LE" && encoding != "UTF-16 BE") {
+            validateUtf8(text);
             if(!supported(encoding)) throw std::runtime_error("Unsupported encoding");
             bytes=convert(text,"UTF-8",converterName(encoding));
             if(encoding=="UTF-32 LE"||encoding=="UTF-32 BE") bytes=bomFor(encoding)+bytes;
@@ -357,7 +362,7 @@ bool encode(const std::string &text, const std::string &encoding, std::string &b
             bytes += static_cast<char>(le ? cp & 255 : cp >> 8);
             bytes += static_cast<char>(le ? cp >> 8 : cp & 255);
         };
-        for (auto cp : cps) {
+        visitCodepoints(text,[&](uint32_t cp) {
             if (cp < 0x10000)
                 unit(cp);
             else {
@@ -365,7 +370,7 @@ bool encode(const std::string &text, const std::string &encoding, std::string &b
                 unit(0xd800 + (cp >> 10));
                 unit(0xdc00 + (cp & 1023));
             }
-        }
+        });
         return true;
     } catch (const std::exception &e) {
         error = e.what();

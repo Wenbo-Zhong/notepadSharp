@@ -563,6 +563,8 @@ void App::writeMacroSteps(std::ostream &out, const std::vector<MacroStep> &steps
 bool App::readMacroSteps(std::istream &in, std::vector<MacroStep> &steps,const ResourceLimits &limits) {
     const auto maxMacroBytes = ResourceLimits::mib(limits.macroMemoryMiB);
     std::string magic; in >> std::ws; std::getline(in,magic);
+    // Binary input preserves quoted action bytes. Strip CR only on the format line.
+    if (!magic.empty() && magic.back() == '\r') magic.pop_back();
     size_t count = 0, bytes = 0;
     const bool version6 = magic == "NotepadSharpMacro6";
     const bool version5 = version6 || magic == "NotepadSharpMacro5";
@@ -679,6 +681,7 @@ bool App::parseMacroLibrary(const std::string &bytes,std::vector<NamedMacro> &re
     const auto budget = ResourceLimits::mib(settings_.resources.macroLibraryMiB);
     if (bytes.size() > budget) return false;
     std::istringstream in(bytes); std::string magic; std::getline(in,magic);
+    if (!magic.empty() && magic.back() == '\r') magic.pop_back();
     size_t count = 0;
     if (magic != "NotepadSharpMacroLibrary1" || !(in >> count) || count > budget/sizeof(NamedMacro)) return false;
     std::vector<NamedMacro> library; std::set<std::string> names;
