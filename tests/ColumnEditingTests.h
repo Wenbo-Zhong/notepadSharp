@@ -33,11 +33,24 @@ inline void runColumnEditingTests(const std::filesystem::path &temp) {
     }
     ColumnRequest original; original.original = true; original.cancelled = false; original.start = 8;
     original.step = 1; original.repeat = 2; original.leading = 1;
+    ColumnSequence prefixed;
+    original.prefix = "编号-";
+    require(prefixed.prepare(original,6,error) && prefixed.text(0,bytes,error) && bytes == "编号-08" &&
+        prefixed.text(4,bytes,error) && bytes == "编号-10","prefix precedes padded numbers");
     MacroStep step; step.kind = 3; step.column = original;
     std::ostringstream macroBytes; App::writeMacroSteps(macroBytes,{step});
     std::istringstream macroInput(macroBytes.str()); std::vector<MacroStep> steps;
     require(App::readMacroSteps(macroInput,steps) && steps.size() == 1 && steps[0].column.original &&
-        steps[0].column.repeat == 2 && steps[0].column.leading == 1,"new macro version retains complete original column request");
+        steps[0].column.prefix == original.prefix && steps[0].column.repeat == 2 && steps[0].column.leading == 1,"new macro version retains complete original column request");
+    {
+        EditorSettings saved,restored; saved.columnEditor.prefix = original.prefix;
+        const auto config = (root/"prefixed.nsp").u8string();
+        require(saveSettings(config,saved) && loadSettings(config,restored) &&
+            restored.columnEditor.prefix == original.prefix,"Unicode column prefix survives restart");
+        saved.columnEditor.prefix = "invalid\n";
+        require(!validateSettings(saved),"column prefix must be single-line");
+    }
+    original.prefix.clear();
     std::istringstream oldMacro("NotepadSharpMacro4\n1\n3 0 0 0 \"\" \"legacy\" -2 2 3 1 0\n");
     require(App::readMacroSteps(oldMacro,steps) && !steps[0].column.original && steps[0].column.start == -2,
         "version four column retains signed numbering and selected-line behavior");
@@ -82,12 +95,16 @@ inline void runColumnEditingTests(const std::filesystem::path &temp) {
             leading->GetString(2) == "Space","actual translated dialog restores radix, case and independent repeat input");
         format->SetSelection(3); wxCommandEvent change(wxEVT_CHOICE,format->GetId()); format->GetEventHandler()->ProcessEvent(change);
         require(start->GetValue() == "1111" && repeat->GetValue() == "10","format change preserves numeric values and reformats every field");
+        auto *prefix = dynamic_cast<wxTextCtrl *>(dialog.FindWindowByName("column_prefix",&dialog));
+        require(prefix && prefix->IsEnabled(),"number mode exposes the prefix field");
+        prefix->SetValue("编号-");
         repeat->SetValue("0");
-        require(dialog.readRequest() && dialog.result().repeat == 1 && dialog.result().start == 15 &&
+        require(dialog.readRequest() && dialog.result().prefix == "编号-" && dialog.result().repeat == 1 && dialog.result().start == 15 &&
             dialog.result().format == 3,"zero repeat becomes one in actual column dialog");
         start->SetValue("2");
         auto *failure = dynamic_cast<wxStaticText *>(dialog.FindWindowByName("column_error",&dialog));
-        require(start->GetValue() == "1111" && failure && !failure->GetLabel().empty(),
+        require(start->GetValue() == "1111","restore last valid binary value");
+        require(failure && !failure->GetLabel().empty(),
             "invalid binary input restores last valid number and explains the invalid field");
         require(app.rememberColumnEditor(dialog.state()),"remember actual dialog state without resetting document settings");
     }
@@ -201,10 +218,11 @@ inline void runColumnEditingTests(const std::filesystem::path &temp) {
     }
     {
         const std::string input = "head\n"+std::string(70000,'x')+"\na\nb\n";
+        original.prefix = "编号-";
         reset(input); host.sci(SCI_SETSEL,70006,70006);
         app.onCommand(CmdMacroStart); app.insertColumn(original); app.onCommand(CmdMacroStop);
         require(app.recordedMacro().size() == 1 && app.recordedMacro()[0].kind == 3 &&
-            app.recordedMacro()[0].column.original,"actual column records one complete original-format macro step");
+            app.recordedMacro()[0].column.original && app.recordedMacro()[0].column.prefix == "编号-","actual column records one complete original-format macro step");
         const auto expected = host.text(); const auto expectedCaret = host.sci(SCI_GETCURRENTPOS);
         const auto path = root/"paged-ui.txt";
         require(writeFileAtomic(path.u8string(),input,error),"write cross-page column UI fixture");

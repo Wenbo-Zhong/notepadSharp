@@ -72,34 +72,61 @@ inline void runLanguageTests(const std::filesystem::path &temp) {
                 (std::string("original default vocabulary styles real editor: ")+name).c_str());
         }
     }
-    const auto themeFile = (temp/"theme.xml").u8string();
-    const std::string nppTheme = R"xml(<NotepadPlus><LexerStyles><LexerType name="ruby">
-      <WordsStyle name="KEYWORD" styleID="5" fgColor="eeaa33" bgColor="101112" fontStyle="3"/>
-      </LexerType></LexerStyles><GlobalStyles>
-      <WidgetStyle name="Default Style" styleID="32" fgColor="eeeeee" bgColor="101112" fontStyle="0"/>
-      <WidgetStyle name="Line number margin" styleID="33" fgColor="888888" bgColor="151617" fontStyle="0"/>
-      <WidgetStyle name="Caret colour" fgColor="abcdef"/><WidgetStyle name="Selected text colour" bgColor="202122"/>
-      </GlobalStyles></NotepadPlus>)xml";
-    require(writeFileAtomic(themeFile,nppTheme,error),"write independent Notepad++ theme XML");
-    auto settings = a.settings(); const auto priorIndent = settings.tabWidth;
-    require(importTheme(themeFile,settings,error) && settings.theme == "Dark" && settings.tabWidth == priorIndent &&
-        settings.caretColour == 0xefcdab && settings.selectionColour == 0x222120,"Notepad++ theme import preserves nonvisual preferences");
+    auto settings = a.settings();
+    settings.caretColour = 0xefcdab; settings.selectionColour = 0x222120;
+    LanguageStyle rubyKeyword{"ruby",5,0x33aaee,0x121110,true,true};
+    rubyKeyword.language = "ruby"; rubyKeyword.name = "KEYWORD";
+    LanguageStyle margin{"*",STYLE_LINENUMBER,0x888888,0x171615}; margin.name = "Line number margin";
+    settings.styles = {rubyKeyword,margin};
     require(a.setSettings(settings) && h.sci(SCI_STYLEGETFORE,5) == 0x33aaee &&
-        h.sci(SCI_STYLEGETBACK,0) == 0x121110 && h.sci(SCI_STYLEGETBACK,33) == 0x171615 &&
-        h.sci(SCI_STYLEGETITALIC,5) && h.sci(SCI_GETCARETFORE) == 0xefcdab,"imported theme affects actual Scintilla styles");
-    const auto native = (temp/"native-theme.xml").u8string();
-    require(exportTheme(native,settings,error),"export imported theme");
-    EditorSettings imported;
-    require(importTheme(native,imported,error) && imported.styles.size() == settings.styles.size() &&
-        imported.caretColour == settings.caretColour && imported.styles[0].background == settings.styles[0].background,
-        "theme XML round trip retains visual settings");
+        h.sci(SCI_STYLEGETBACK,5) == 0x121110 && h.sci(SCI_STYLEGETBACK,33) == 0x171615 &&
+        h.sci(SCI_STYLEGETITALIC,5) && h.sci(SCI_GETCARETFORE) == 0xefcdab,
+        "independent colours and language font settings reach Scintilla");
     const auto saved = (temp/"settings3").u8string();
-    require(saveSettings(saved,settings) && loadSettings(saved,imported) && imported.selectionColour == settings.selectionColour &&
-        imported.importedThemeName == settings.importedThemeName,"theme survives settings persistence");
-    require(writeFileAtomic(native,"<NotepadSharpTheme version=\"1\" base=\"Dark\"><Style id=\"oops\"/></NotepadSharpTheme>",error),
-        "write damaged native theme");
-    require(!importTheme(native,imported,error) && imported.selectionColour == settings.selectionColour,
-        "invalid theme import preserves settings");
+    EditorSettings restored;
+    require(saveSettings(saved,settings) && loadSettings(saved,restored) &&
+        restored.selectionColour == settings.selectionColour && restored.caretColour == settings.caretColour &&
+        restored.styles.size() == 2 && restored.styles[0].foreground == rubyKeyword.foreground &&
+        restored.styles[1].background == margin.background,"manual editor colours survive restart");
+    auto legacy = settings;
+    legacy.overrideForeground = true;
+    legacy.shortcuts[CmdRetiredAppearanceSlot] = "Ctrl+Shift+K";
+    legacy.commandTranslations[CmdRetiredAppearanceSlot] = "Legacy";
+    legacy.importedShortcuts = {{CmdRetiredAppearanceSlot},{CmdSave}};
+    legacy.customContextMenu = legacy.customTabContextMenu = true;
+    legacy.contextMenu = {{CmdRetiredAppearanceSlot},{CmdCopy}};
+    legacy.tabContextMenu = {{CmdRetiredAppearanceSlot}};
+    legacy.styles[0].keywords = "extraWord"; legacy.styles[0].keywordClass = 0;
+    legacy.styles[0].fontName = "Menlo"; legacy.styles[0].fontSize = 20;
+    legacy.styles.push_back({"ruby",6,0x334455,0x445566});
+    LanguageStyle eol{"*",0,0x654321}; eol.name = "EOL custom color";
+    legacy.styles.push_back(eol);
+    std::string legacyBytes;
+    require(serializeSettings(legacy,legacyBytes),"serialize the compatibility layout");
+    const auto baseSlot = legacyBytes.find(" \"Light\" ");
+    const auto nameSlot = legacyBytes.find("\n\"\" "+std::to_string(legacy.caretColour)+" "+std::to_string(legacy.selectionColour)+"\n");
+    require(baseSlot != std::string::npos && nameSlot != std::string::npos && baseSlot < nameSlot,
+        "new settings write the two neutral legacy appearance slots");
+    legacyBytes.replace(nameSlot+1,2,"\"legacy\"");
+    legacyBytes.replace(baseSlot+1,7,"\"Dark\"");
+    require(writeFileAtomic(saved,legacyBytes,error) && loadSettings(saved,restored) &&
+        !restored.overrideForeground && restored.caretColour == -1 &&
+        restored.selectionColour == -1 && restored.styles.size() == 2 &&
+        restored.styles[0].keywords == "extraWord" && restored.styles[0].keywordClass == 0 &&
+        restored.styles[0].colorStyle == 0 && restored.styles[0].inheritFontStyle &&
+        restored.styles[0].fontName.empty() && restored.styles[0].fontSize == 0 &&
+        restored.styles[1].name == eol.name && restored.styles[1].foreground == eol.foreground,
+        "legacy theme migration keeps language keywords and independent character colours");
+    require(!restored.shortcuts.count(CmdRetiredAppearanceSlot) && !restored.commandTranslations.count(CmdRetiredAppearanceSlot) &&
+        restored.importedShortcuts.size() == 1 && restored.importedShortcuts[0].command == CmdSave &&
+        restored.customContextMenu && restored.contextMenu.size() == 1 && restored.contextMenu[0].command == CmdCopy &&
+        !restored.customTabContextMenu && restored.tabContextMenu.empty(),
+        "retired theme commands cannot block shortcuts or leave dead menu items after migration");
+    std::string migrated;
+    require(serializeSettings(restored,migrated) && migrated.find(" \"Light\" ") != std::string::npos &&
+        migrated.find("\n\"\" -1 -1\n") != std::string::npos && writeFileAtomic(saved,migrated,error) &&
+        loadSettings(saved,restored) && restored.styles.size() == 2 && restored.styles[0].keywords == "extraWord",
+        "migrated settings discard legacy theme identifiers and remain stable across restarts");
 
     CustomLanguage l; l.name = "folding DSL"; l.extensions = ".fold";
     l.keywords = "begin end"; l.extraKeywords[5] = "LAST";
@@ -134,6 +161,6 @@ inline void runLanguageTests(const std::filesystem::path &temp) {
         "unsupported UDL semantics explicitly refused without replacing library");
     SettingsDialog settingsDialog(h.parent,settings,{});
     CustomLanguagesPanel languagesDialog(h.parent,a);
-    require(settingsDialog.GetSizer() && languagesDialog.GetSizer(),"real theme exchange and expanded custom-language controls");
+    require(settingsDialog.GetSizer() && languagesDialog.GetSizer(),"real settings and expanded custom-language controls");
     runUdlTests(temp);
 }

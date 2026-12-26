@@ -143,9 +143,9 @@ public:
             grid->Add(caption,0,wxALIGN_CENTER_VERTICAL);
             ctrl = new wxTextCtrl(stylePanel,wxID_ANY); ctrl->SetName(wxString::FromUTF8(label)); grid->Add(ctrl,1,wxEXPAND);
         };
-        field("前景 RGB（- 跟随主题）",foreground_,25006); field("背景 RGB（- 跟随主题）",background_,25007);
-        field("字体（空白跟随主题）",font_,25031);
-        grid->Add(new wxStaticText(stylePanel,wxID_ANY,"字号（0 跟随主题）")); size_ = new wxSpinCtrl(stylePanel,wxID_ANY,{},wxDefaultPosition,wxDefaultSize,wxSP_ARROW_KEYS,0,200); grid->Add(size_,0,wxEXPAND);
+        field("前景 RGB（- 使用默认设置）",foreground_,25006); field("背景 RGB（- 使用默认设置）",background_,25007);
+        field("字体（空白使用默认设置）",font_,25031);
+        grid->Add(new wxStaticText(stylePanel,wxID_ANY,"字号（0 使用默认设置）")); size_ = new wxSpinCtrl(stylePanel,wxID_ANY,{},wxDefaultPosition,wxDefaultSize,wxSP_ARROW_KEYS,0,200); grid->Add(size_,0,wxEXPAND);
         styleForm->Add(grid,0,wxEXPAND|wxALL,FromDIP(5));
         auto *colors = new wxBoxSizer(wxHORIZONTAL);
         foregroundEnabled_ = new wxCheckBox(stylePanel,wxID_ANY,"启用前景色");
@@ -154,7 +154,7 @@ public:
             c->SetName(c->GetLabel()); colors->Add(c,0,wxRIGHT,FromDIP(10));
         }
         styleForm->Add(colors,0,wxALL,FromDIP(5));
-        inheritFontStyle_ = new wxCheckBox(stylePanel,wxID_ANY,"粗体、斜体和下划线跟随主题");
+        inheritFontStyle_ = new wxCheckBox(stylePanel,wxID_ANY,"粗体、斜体和下划线使用默认设置");
         inheritFontStyle_->SetName(inheritFontStyle_->GetLabel());
         styleForm->Add(inheritFontStyle_,0,wxALL,FromDIP(5));
         auto *checks = new wxBoxSizer(wxHORIZONTAL); bold_ = new wxCheckBox(stylePanel,wxID_ANY,"粗体");

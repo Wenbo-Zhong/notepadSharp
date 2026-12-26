@@ -281,6 +281,84 @@ inline void runSearchPreferencesTests(const std::filesystem::path &temp) {
             !disk.hasUnsavedChanges(),"paged find copies actual rectangular pieces without clipboard or document changes");
     }
     {
+        std::fprintf(stderr,"[search-preferences] transfers, compact layout and active directory\n");
+        const auto state = root/"search-layout";
+        fs::create_directories(state);
+        const auto active = state/fs::u8path("内容 😀.txt");
+        require(writeFileAtomic(active.u8string(),"sample",error),"create active search document");
+        const auto press = [](SearchFrame &frame,const char *name) {
+            auto *button = dynamic_cast<wxButton *>(frame.FindWindow(name));
+            require(button && button->IsShown() && button->IsEnabled(),"locate visible search shortcut");
+            wxCommandEvent event(wxEVT_BUTTON,button->GetId());
+            event.SetEventObject(button);
+            button->GetEventHandler()->ProcessEvent(event);
+        };
+        {
+            SearchFrame frame(nullptr);
+            frame.ConfigureHistory(state.u8string(),true);
+            auto *find = dynamic_cast<wxComboBox *>(frame.FindWindow("search_find"));
+            auto *replacement = dynamic_cast<wxComboBox *>(frame.FindWindow("search_replace"));
+            auto *folder = dynamic_cast<wxComboBox *>(frame.FindWindow("search_directory"));
+            auto *syntax = dynamic_cast<wxChoice *>(frame.FindWindow("search_syntax"));
+            require(find && replacement && folder && syntax,"typed search controls present");
+            FindRequest seed; seed.find = "中文😀"; seed.replace = R"(\1$2)"; seed.regex = true;
+            int actions = 0;
+            frame.ShowFor(seed,true,[&](const FindRequest &) { ++actions; });
+            press(frame,"search_swap");
+            require(find->GetValue() == wxString::FromUTF8(seed.replace) &&
+                replacement->GetValue() == wxString::FromUTF8(seed.find),"swap preserves exact Unicode and escapes");
+            press(frame,"search_copy_to_find");
+            require(find->GetValue() == wxString::FromUTF8(seed.find) && find->GetValue() == replacement->GetValue(),
+                "copy replacement to find");
+            replacement->ChangeValue("");
+            press(frame,"search_copy_to_find");
+            require(find->GetValue() == wxString::FromUTF8(seed.find),"empty source cannot erase copied input");
+            press(frame,"search_swap");
+            require(find->GetValue().empty() && replacement->GetValue() == wxString::FromUTF8(seed.find),
+                "swap permits empty replacement");
+            find->ChangeValue("new");
+            press(frame,"search_copy_to_replace");
+            require(replacement->GetValue() == "new" && actions == 0 && frame.history().find.empty(),
+                "transfer changes fields without executing or adding history");
+            const int fullHeight = frame.GetClientSize().y;
+            press(frame,"search_compact");
+            require(!syntax->IsShown() && syntax->GetSelection() == 2 && !frame.FindWindow(8)->IsShown() &&
+                frame.FindWindow(7)->IsShown() && frame.GetClientSize().y < fullHeight &&
+                find->GetValue() == "new" && replacement->GetValue() == "new",
+                "compact replacement keeps current mode and inputs and fits visible actions");
+            frame.ShowFor(seed,false,{});
+            require(!replacement->IsShown() && !frame.FindWindow("search_swap")->IsShown() &&
+                frame.FindWindow(3)->IsShown() && !frame.FindWindow(4)->IsShown(),"compact find shows only relevant actions");
+            std::string activePath = active.u8string();
+            frame.ConfigureActiveDocumentPath([&] { return activePath; });
+            frame.ShowFolder(seed,false,false);
+            folder->ChangeValue("manual");
+            press(frame,"search_directory_from_document");
+            require(folder->GetValue() == wxString::FromUTF8(fs::absolute(state).u8string()),
+                "explicit folder action works without automatic directory fill");
+            activePath.clear(); folder->ChangeValue("manual");
+            press(frame,"search_directory_from_document");
+            require(folder->GetValue()=="manual","unnamed document leaves search root untouched");
+            frame.Hide();
+        }
+        {
+            SearchFrame readOnly(nullptr);
+            readOnly.ConfigureHistory(state.u8string(),false);
+            require(!readOnly.FindWindow("search_syntax")->IsShown(),"compact mode restored on restart");
+            press(readOnly,"search_compact");
+            require(readOnly.FindWindow("search_syntax")->IsShown(),"read-only instance can expand locally");
+        }
+        {
+            SearchFrame restarted(nullptr);
+            restarted.ConfigureHistory(state.u8string(),true);
+            require(!restarted.FindWindow("search_syntax")->IsShown(),"read-only toggle did not persist");
+            press(restarted,"search_compact");
+            SearchFrame expanded(nullptr);
+            expanded.ConfigureHistory(state.u8string(),false);
+            require(expanded.FindWindow("search_syntax")->IsShown(),"expanded mode also persists");
+        }
+    }
+    {
         std::fprintf(stderr,"[search-preferences] real search controls and result grouping\n");
         SearchFrame frame(nullptr);
         auto *field = dynamic_cast<wxComboBox *>(frame.FindWindowByName("search_find",&frame));
@@ -290,7 +368,8 @@ inline void runSearchPreferencesTests(const std::filesystem::path &temp) {
         const wxFont original = field->GetFont();
         auto preferences = EditorSettings{}; preferences.monospacedFind = true;
         frame.ConfigureLanguage(preferences);
-        require(field->GetFont().GetFamily() == wxFONTFAMILY_TELETYPE,"monospaced find font reaches the real input field");
+        // MSW maps TELETYPE to FF_MODERN. Verify the actual pitch selected by the OS.
+        require(field->GetFont().IsFixedWidth(),"monospaced find font reaches the real input field");
         preferences.monospacedFind = false; frame.ConfigureLanguage(preferences);
         require(field->GetFont() == original,"turning off monospaced find restores the original native input font");
         std::string activeDirectory = "/tmp/one";

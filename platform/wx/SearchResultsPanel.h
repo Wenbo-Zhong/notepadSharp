@@ -137,8 +137,7 @@ public:
         if (!volatile_) { purge_=settings.finderPurge; wrap_=settings.finderWrap; }
         onePerLine_ = settings.finderOneEntryPerLine;
         editor_->SendMsg(SCI_SETWRAPMODE,wrap_ ? SC_WRAP_WORD : SC_WRAP_NONE);
-        const bool dark = settings.theme == "Dark";
-        const auto background = dark ? 0x282828 : 0xFFFFFF,foreground = dark ? 0xE0E0E0 : 0x202020;
+        const auto background = 0xFFFFFF,foreground = 0x202020;
         editor_->SendMsg(SCI_STYLESETFORE,STYLE_DEFAULT,foreground);
         editor_->SendMsg(SCI_STYLESETBACK,STYLE_DEFAULT,background);
         auto font = wxFontInfo(settings.fontSize).Family(wxFONTFAMILY_TELETYPE);
@@ -146,12 +145,12 @@ public:
         editor_->StyleSetFont(STYLE_DEFAULT,wxFont(font));
         editor_->SendMsg(SCI_STYLECLEARALL);
         editor_->SendMsg(SCI_STYLESETBOLD,1,true); editor_->SendMsg(SCI_STYLESETBOLD,2,true);
-        editor_->SendMsg(SCI_STYLESETFORE,1,dark ? 0xFFC080 : 0x804000);
-        editor_->SendMsg(SCI_STYLESETFORE,2,dark ? 0xC0E0A0 : 0x305020);
-        editor_->SendMsg(SCI_STYLESETFORE,3,dark ? 0xB0B0B0 : 0x707070);
-        editor_->SendMsg(SCI_STYLESETBACK,4,dark ? 0x306080 : 0x80E8FF);
+        editor_->SendMsg(SCI_STYLESETFORE,1,0x804000);
+        editor_->SendMsg(SCI_STYLESETFORE,2,0x305020);
+        editor_->SendMsg(SCI_STYLESETFORE,3,0x707070);
+        editor_->SendMsg(SCI_STYLESETBACK,4,0x80E8FF);
         editor_->SendMsg(SCI_STYLESETBOLD,4,true);
-        editor_->SendMsg(SCI_STYLESETFORE,5,dark ? 0xB0E0B0 : 0x306030);
+        editor_->SendMsg(SCI_STYLESETFORE,5,0x306030);
         prune(); rebuild();
     }
     void focusResults() { editor_->SetFocus(); }

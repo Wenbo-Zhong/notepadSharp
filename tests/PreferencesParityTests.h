@@ -49,13 +49,14 @@ inline void runPreferencesParityTests(const std::filesystem::path &temp) {
             currentLineIndicator="2" currentLineFrameWidth="2"/>
         <GUIConfig name="Searching" fillFindFieldWithSelected="no" fillFindFieldSelectCaret="yes"
             replaceStopsWithoutFindingNext="yes" incrementalSearchBarAtTop="yes"/>
+        <GUIConfig name="MISC" docPeekOnTab="yes"/>
         <GUIConfig name="DarkMode" enable="yes"/>
         <GUIConfig name="AppPosition" x="300" y="200" width="1000" height="700"/>
         </GUIConfigs></NotepadPlus>)XML";
     const auto config = write("config.xml",gui);
     EditorSettings candidate; NppImportReport report; std::string error;
     require(readNppConfiguration(config,candidate,error,nullptr,&report),"original config.xml imports preferences");
-    require(report.preferences > 40 && report.omitted.size() == 1 && report.omitted[0] == "AppPosition",
+    require(report.preferences > 40 && report.omitted == std::vector<std::string>{"DarkMode","AppPosition"},
         "migration reports every unhandled platform field");
     require(std::string(languageChoices[candidate.defaultLanguage].label) == "Python",
         "LangType uses original enum rather than menu offset");
@@ -66,7 +67,7 @@ inline void runPreferencesParityTests(const std::filesystem::path &temp) {
         candidate.completion.acceptTab && !candidate.completion.callTips && candidate.completion.pairs[0] &&
         candidate.completion.pairs[3] && !candidate.completion.pairs[4] && candidate.completion.customPairs[0].first == "<",
         "original completion modes and quote ordering are preserved");
-    require(candidate.theme == "Dark" && !candidate.toolbarVisible && !candidate.tabbarVisible &&
+    require(candidate.docPeekOnTab && !candidate.toolbarVisible && !candidate.tabbarVisible &&
         candidate.wrapIndentMode == 1 && candidate.currentLineMode == 2 && candidate.currentLineFrame == 2 &&
         !candidate.lineNumberDynamicWidth && candidate.foldMarkerStyle == 2 && candidate.selectionSingleForeground &&
         candidate.incrementalAtTop && !candidate.fillFindSelection && candidate.fillFindCaret && candidate.replaceStops,
@@ -76,7 +77,7 @@ inline void runPreferencesParityTests(const std::filesystem::path &temp) {
         "automatic recovery snapshots stay separate from version history");
     const auto persisted = (root/"settings.nsp").u8string(); EditorSettings loaded;
     require(saveSettings(persisted,candidate) && loadSettings(persisted,loaded) && loaded.defaultLanguage == candidate.defaultLanguage &&
-        loaded.caretBlink == 0 && loaded.tabDoubleClickClose && loaded.wrapIndentMode == 1 &&
+        loaded.caretBlink == 0 && loaded.tabDoubleClickClose && loaded.docPeekOnTab && loaded.wrapIndentMode == 1 &&
         !loaded.lineNumberDynamicWidth && loaded.foldMarkerStyle == 2 && loaded.selectionSingleForeground &&
         loaded.incrementalAtTop && loaded.ansiEncoding == candidate.ansiEncoding,"portable preferences survive restart");
     require(loaded.keepSessionAbsentFileEntries,"original absent session preference survives settings restart");
@@ -88,6 +89,8 @@ inline void runPreferencesParityTests(const std::filesystem::path &temp) {
         "disabled detection consumes configurable original ANSI codepage");
     require(decodeWithPreferences(std::string("\xff\xfe\x41\0",4),ansi,decoded,encoding,error) && decoded == "A" &&
         encoding == "UTF-16 LE","BOM takes priority over disabled detection");
+    require(!nppCommandId(48006) && nppCommandId(46001) == CmdStyleSettings,
+        "theme import is unavailable while language style configuration remains accessible");
     for (int original = 46002;original <= 46095;++original) {
         const int command = nppCommandId(original);
         require(command >= CmdLanguageBase+1 && command < CmdLanguageBase+languageChoiceCount,

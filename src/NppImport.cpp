@@ -257,7 +257,7 @@ bool readNppConfiguration(const std::string &path,EditorSettings &settings,std::
         for (const auto &entry : candidate.userLanguageExtensions)
             if (!seen.count(entry.first)) extensions.push_back(entry);
         candidate.userLanguageExtensions = std::move(extensions);
-        migration.omitted.push_back("LexerStyles/样式（请通过设置中的导入主题入口导入外观）");
+        migration.omitted.push_back("LexerStyles/外观样式（仅迁移扩展名）");
     }
     if (auto configs = root.child("GUIConfigs")) {
         if (!readNppPreferences(configs,candidate,migration,error,tools ? &candidateTools : nullptr)) return false;

@@ -22,6 +22,7 @@ public:
     using Observer = std::function<void(const SCNotification &)>;
     using CommandRouter = std::function<bool(unsigned,uintptr_t,intptr_t)>;
     void setContextMenuBuilder(std::function<bool(wxMenu &)> builder) { contextMenuBuilder_ = std::move(builder); }
+    void setLinkMenuBuilder(std::function<void(wxMenu &,intptr_t)> builder) { linkMenuBuilder_ = std::move(builder); }
     bool populateContextMenu(wxMenu &menu) { return contextMenuBuilder_ && contextMenuBuilder_(menu); }
     void setCommandRouter(CommandRouter router) { router_ = std::move(router); }
     void setColumnSelectionKeyRouter(std::function<bool(int)> router) { columnSelectionKeyRouter_ = std::move(router); }
@@ -57,6 +58,15 @@ public:
         Bind(wxEVT_CONTEXT_MENU,[this](wxContextMenuEvent &event) {
             if (!clipboardBudget_) { event.Skip(); return; }
             wxMenu menu;
+            if (linkMenuBuilder_) {
+                const auto point = event.GetPosition();
+                auto pos = send(SCI_GETCURRENTPOS);
+                if (point != wxDefaultPosition) {
+                    const auto client = ScreenToClient(point);
+                    pos = send(SCI_POSITIONFROMPOINTCLOSE,client.x,client.y);
+                }
+                if (pos >= 0) linkMenuBuilder_(menu,pos);
+            }
             if (populateContextMenu(menu)) { PopupMenu(&menu); return; }
             const std::pair<int,const char *> entries[] = {{wxID_UNDO,"撤销"},{wxID_REDO,"重做"},
                 {wxID_CUT,"剪切"},{wxID_COPY,"复制"},{wxID_PASTE,"粘贴"},{wxID_DELETE,"删除"},{wxID_SELECTALL,"全选"}};
@@ -67,7 +77,8 @@ public:
             menu.Bind(wxEVT_MENU,[this](wxCommandEvent &e) {
                 const std::pair<int,unsigned> commands[] = {{wxID_UNDO,SCI_UNDO},{wxID_REDO,SCI_REDO},
                     {wxID_CUT,SCI_CUT},{wxID_COPY,SCI_COPY},{wxID_PASTE,SCI_PASTE},{wxID_DELETE,SCI_CLEAR},{wxID_SELECTALL,SCI_SELECTALL}};
-                for (const auto &entry : commands) if (entry.first == e.GetId()) send(entry.second);
+                for (const auto &entry : commands) if (entry.first == e.GetId()) { send(entry.second); return; }
+                e.Skip();
             });
             PopupMenu(&menu);
         });
@@ -142,6 +153,7 @@ private:
     uintptr_t keyboardOptions_ = 0; // Temporary macro/API engines don't filter text input.
     std::function<bool(int)> columnSelectionKeyRouter_;
     std::function<bool(wxMenu &)> contextMenuBuilder_;
+    std::function<void(wxMenu &,intptr_t)> linkMenuBuilder_;
     Observer observer_;
     CommandRouter router_;
     std::function<uint64_t()> clipboardBudget_;

@@ -19,7 +19,7 @@ int nppCommandId(int64_t id) {
     // PowerEditor/src/menuCmdID.h. Shared by macro, shortcut and context-menu imports.
     static const std::map<int64_t,int> commands = {
         {48011,CmdSettings},{46001,CmdStyleSettings},{48009,CmdShortcutSettings},
-        {48006,CmdImportTheme},{1001,CmdPrintNow},
+        {1001,CmdPrintNow},
         {48018,CmdEditContextMenu},{47010,CmdCommandLineHelp},{47012,CmdDebugInfo},{47000,CmdAbout},
         {47001,CmdNppHome},{47002,CmdNppProject},{47003,CmdNppManual},{47004,CmdNppCommunity},
         {47006,CmdCheckUpdate},{47009,CmdUpdateProxy},
@@ -99,7 +99,7 @@ int nppCommandId(int64_t id) {
         {44116,CmdFirstTab},{44117,CmdLastTab},{44098,CmdTabForward},{44099,CmdTabBackward},
         {10005,CmdTabMoveFirst},{10006,CmdTabMoveLast},
         {44110,CmdTabColorNone},{44111,CmdTabColor1},{44112,CmdTabColor2},{44113,CmdTabColor3},{44114,CmdTabColor4},{44115,CmdTabColor5},
-        {42073,CmdOpenSelectedFile},{42074,CmdRevealSelectedPath},{41019,CmdRevealCurrentFile},
+        {42082,CmdCopyLink},{42073,CmdOpenSelectedFile},{42074,CmdRevealSelectedPath},{41019,CmdRevealCurrentFile},
         {41022,CmdWorkspace},{41025,CmdCurrentFolderWorkspace},{41023,CmdDefaultViewer},
         {10003,CmdMoveNewInstance},{10004,CmdLoadNewInstance},
         {14001,CmdTabDropdown},{11060,CmdCopyFileName},{11061,CmdCopyFullPath},

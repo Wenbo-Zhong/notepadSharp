@@ -1,4 +1,5 @@
 #include "MainFrame.h"
+#include "TrayIcon.h"
 #include "RenameTabDialog.h"
 #include "NativeDirectoryDialog.h"
 #include "WxStrings.h"
@@ -35,6 +36,7 @@
 #include "SearchDialog.h"
 #include "NotebookOrder.h"
 #include "VerticalTabs.h"
+#include "TabPreview.h"
 #include "EditorViews.h"
 #include "WorkspacePanel.h"
 #include "ProjectTreePanel.h"
@@ -109,11 +111,15 @@ bool MainFrame::clipboardFormat(const std::string &format,std::string &bytes)  {
         return obtained;
     }
 
-void MainFrame::copyAllDocumentNames(bool fullPaths)  {
+void MainFrame::copyAllDocumentNames(bool fullPaths) {
+        CopyDocumentNames(TabOrder(),fullPaths);
+    }
+
+void MainFrame::CopyDocumentNames(const std::vector<int> &ids,bool fullPaths) {
         const auto documents = app_.documents();
         std::string text;
         const auto budget = ResourceLimits::mib(app_.settings().resources.selectionTextMiB);
-        for (const int id : TabOrder()) {
+        for (const int id : ids) {
             std::string name;
             if (diskDocs_.count(id)) {
                 const auto *disk = diskDocs_.at(id);
@@ -547,7 +553,16 @@ bool MainFrame::fileCommand(Command command)  {
     }
 
 void MainFrame::ApplyStartup(const StartupOptions &options) {
-        app_.setGlobalReadOnly(options.fullReadOnly,options.savingForbidden);
+        if (options.fullReadOnly || options.savingForbidden)
+            app_.setGlobalReadOnly(options.fullReadOnly,options.savingForbidden);
+        if (options.monitoringMode && !monitoringMode_) {
+            monitoringMode_ = true;
+            app_.enableMonitoringMode();
+            for (const auto &[id,disk] : diskDocs_)
+                if (!disk->hasUnsavedChanges()) {
+                    auto &pending = pendingStartup_[id]; pending.phase = 2; pending.monitor = true;
+                }
+        }
         for (const auto &[id,disk] : diskDocs_) if (app_.globalReadOnly()) disk->setUserReadOnly(true);
         startupAutomation_ = options.exportFunctionList || options.quickPrint;
         const int language = StartupLanguage(options.language);
@@ -555,22 +570,42 @@ void MainFrame::ApplyStartup(const StartupOptions &options) {
         std::vector<StartupFile> files;
         for (const auto &input : options.files) {
             std::error_code ec;
-            if (std::filesystem::is_directory(std::filesystem::u8path(input.path),ec)) {
-                if (options.foldersAsWorkspace) { AddWorkspaceFolder(input.path); continue; }
-                if (options.recursive) {
-                    std::filesystem::recursive_directory_iterator it(std::filesystem::u8path(input.path),ec),end;
-                    for (; !ec && it != end;it.increment(ec)) if (it->is_regular_file(ec)) {
-                        auto file = input; file.path = it->path().u8string(); files.push_back(std::move(file));
-                    }
-                } else {
-                    for (std::filesystem::directory_iterator it(std::filesystem::u8path(input.path),ec),end;
-                         !ec && it != end;it.increment(ec)) if (it->is_regular_file(ec)) {
-                        auto file = input; file.path = it->path().u8string(); files.push_back(std::move(file));
-                    }
+            namespace fs = std::filesystem;
+            const auto path = fs::u8path(input.path);
+            auto pattern = W(path.filename().u8string());
+            const bool glob = (pattern.Contains("*") || pattern.Contains("?")) && !fs::exists(path,ec);
+            if (!glob && !fs::is_directory(path,ec)) { files.push_back(input); continue; }
+            if (!glob && options.foldersAsWorkspace) { AddWorkspaceFolder(input.path); continue; }
+            auto root = glob ? path.parent_path() : path;
+            if (root.empty()) root = ".";
+#ifdef _WIN32
+            pattern.MakeLower();
+            if (pattern == "*.*") pattern = "*";
+#endif
+            const auto before = files.size();
+            const auto append = [&](const fs::directory_entry &entry) {
+                std::error_code status;
+                if (!entry.is_regular_file(status)) return;
+                if (glob) {
+                    auto name = W(entry.path().filename().u8string());
+#ifdef _WIN32
+                    name.MakeLower();
+#endif
+                    if (!name.Matches(pattern)) return;
                 }
-                if (ec) setStatus("无法读取启动目录："+input.path);
-            } else files.push_back(input);
+                auto file = input; file.path = entry.path().u8string(); files.push_back(std::move(file));
+            };
+            if (options.recursive) {
+                for (fs::recursive_directory_iterator it(root,ec),end; !ec && it != end;it.increment(ec)) append(*it);
+            } else {
+                for (fs::directory_iterator it(root,ec),end; !ec && it != end;it.increment(ec)) append(*it);
+            }
+            if (ec) setStatus("无法读取启动目录："+root.u8string());
+            else if (before == files.size() && glob) setStatus("未找到匹配文件："+input.path);
         }
+        if (files.size() > 200 && !startupAutomation_ && showInterfaceMessage(this,
+            W("即将打开 "+std::to_string(files.size())+" 个文件，是否继续？"),"批量打开",
+            wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION) != wxYES) return;
         for (const auto &file : files) {
             if (options.openSession) {
                 std::string error;
@@ -578,22 +613,27 @@ void MainFrame::ApplyStartup(const StartupOptions &options) {
                 continue;
             }
             OpenInput(file.path,file.line,file.column);
+            // A failed open must not apply flags or automation to the previous tab.
+            const auto current = ActiveDisk() ? ActiveDisk()->input() : CurrentFilePath();
+            std::error_code ec;
+            if (current != file.path && !std::filesystem::equivalent(std::filesystem::u8path(current),
+                std::filesystem::u8path(file.path),ec)) continue;
             if (auto *disk = ActiveDisk()) {
                 pendingStartup_[SelectedId()] = {file,language,options.customLanguage,
-                    options.readOnly || app_.globalReadOnly(),options.monitor,0,options.exportFunctionList,options.quickPrint};
+                    options.readOnly || app_.globalReadOnly(),options.monitor || monitoringMode_,0,options.exportFunctionList,options.quickPrint};
             } else {
                 if (language >= 0) app_.onCommand(static_cast<Command>(CmdLanguageBase+language));
                 if (!options.customLanguage.empty() && !app_.chooseCustomLanguage(options.customLanguage))
                     alert("启动指定的自定义语言不存在："+options.customLanguage);
                 if (file.position != UINT64_MAX) app_.gotoPosition(file.position);
                 if (options.readOnly) app_.setUserReadOnly(app_.activeDocument(),true);
-                if (options.monitor) app_.onCommand(CmdMonitorFile);
+                if (options.monitor && !app_.monitoring()) app_.onCommand(CmdMonitorFile);
                 if (options.exportFunctionList) QueueFunctionExport(app_.activeDocument(),file.path);
                 if (options.quickPrint) QuickPrint(app_.activeDocument());
             }
         }
         if (options.hasX || options.hasY) Move(options.hasX ? options.x : GetPosition().x,options.hasY ? options.y : GetPosition().y);
-        startupHideTabbar_ = options.hideTabbar;
+        if (options.hideTabbar) startupHideTabbar_ = true;
         UpdateTabVisibility();
         MenuBar()->Check(CmdTabbar,app_.settings().tabbarVisible && !startupHideTabbar_);
         if (options.alwaysOnTop) setAlwaysOnTop(true);
@@ -622,7 +662,7 @@ void MainFrame::ApplyPendingStartup() {
                 ++it; continue;
             }
             if (request.readOnly) disk->setUserReadOnly(true);
-            if (request.monitor) disk->setFollowing(true);
+            if (request.monitor && !disk->following() && !disk->hasUnsavedChanges()) disk->setFollowing(true);
             if (request.exportFunctions) QueueFunctionExport(it->first,request.file.path);
             if (request.quickPrint) QuickPrint(it->first);
             it = pendingStartup_.erase(it);
@@ -678,7 +718,7 @@ void MainFrame::ApplyPendingStartup() {
                     if (std::any_of(range.first,range.second+1,[&](int candidate) { return TabPinned(candidate) != TabPinned(id); })) return;
                     const auto index = to-order.begin(); order.erase(it); order.insert(order.begin()+index,id);
                     ApplyTabOrder(tabGroups_[group],order); RefreshVerticalTabs();
-                });
+                },[this](int id,const wxString &title) { return TabToolTip(id,title); });
             auto *sizer = new wxBoxSizer(wxHORIZONTAL); verticalTabs_[group]->Hide();
             sizer->Add(verticalTabs_[group],0,wxEXPAND); sizer->Add(book,1,wxEXPAND); tabContainers_[group]->SetSizer(sizer);
         }
@@ -711,6 +751,14 @@ void MainFrame::ApplyPendingStartup() {
             .BestSize(FromDIP(wxSize(360,450))).MinSize(FromDIP(wxSize(180,100))).Hide());
         projectManager_.AddPane(workspace_->functionPanel(),wxAuiPaneInfo().Name("functions").Caption("函数列表").Right()
             .BestSize(FromDIP(wxSize(280,450))).MinSize(FromDIP(wxSize(180,100))).Hide());
+        workspace_->configureSelectionActions([this](const std::vector<int> &ids) {
+            if (sessionIOBusy_ || tabGroupBusy_ || app_.macroPlaying() || ids.empty()) return;
+            const std::set<int> keep(ids.begin(),ids.end());
+            auto others = TabOrder();
+            const auto count = others.size();
+            others.erase(std::remove_if(others.begin(),others.end(),[&](int id){ return keep.count(id); }),others.end());
+            if (!others.empty() && others.size() < count) CloseTabs(std::move(others));
+        },[this](const auto &ids,bool paths) { CopyDocumentNames(ids,paths); });
         workspace_->configureDocumentActions(
             [this](const auto &ids) { if (!tabGroupBusy_) SaveSelectedTabs(ids); },
             [this](const auto &ids) { if (!tabGroupBusy_) CloseTabs(ids); },
@@ -830,6 +878,7 @@ void MainFrame::ApplyPendingStartup() {
                 return app_.settings().fillDirectoryFromActive && !path.empty() ?
                     std::filesystem::u8path(path).parent_path().u8string() : workspace_->folder();
             });
+        search_->ConfigureActiveDocumentPath([this] { return CurrentFilePath(); });
         search_->ConfigureProjectPanels([this](size_t panel) {
             return panel < 3 ? projectPanels_[panel]->workspace().projects() : std::vector<WorkspaceProject>{};
         });
@@ -866,6 +915,16 @@ void MainFrame::ApplyPendingStartup() {
             },book->GetId());
         }
         Bind(wxEVT_CLOSE_WINDOW, &MainFrame::OnClose, this);
+#if defined(__WXMSW__) && wxUSE_TASKBARICON
+        Bind(wxEVT_ICONIZE,[this](wxIconizeEvent &event) {
+            event.Skip();
+            if (event.IsIconized() && tray_) CallAfter([this] {
+                if (!tray_ || !IsIconized() || !CanAcceptForwardedFiles()) return;
+                if (tray_->ensureInstalled()) Hide();
+                else SetTrayMode(false);
+            });
+        });
+#endif
         Bind(wxEVT_TIMER, &MainFrame::OnTimer, this);
         timer_.SetOwner(this);
         timer_.Start(2000);
@@ -873,6 +932,7 @@ void MainFrame::ApplyPendingStartup() {
         checkpoint_.Start(30000);
         navigationTimer_.SetOwner(this, wxID_HIGHEST + 25);
         navigationTimer_.Start(500);
+        cycleSave_.SetOwner(this,wxID_HIGHEST+27);
         backgroundTimer_.SetOwner(this,wxID_HIGHEST+26); backgroundTimer_.Start(100);
         LoadWindowSettings();
         app_.start(restoreSession);
@@ -904,11 +964,19 @@ void MainFrame::ApplyPendingStartup() {
     }
 
 MainFrame::~MainFrame()  {
+#if defined(__WXMSW__) && wxUSE_TASKBARICON
+        tray_.reset();
+#endif
         if (postIt_) togglePostIt();
         if (hiddenMenu_) { SetMenuBar(hiddenMenu_); hiddenMenu_ = nullptr; }
         if (!closing_ && !docs_.empty()) app_.onCloseRequested();
         while (!clones_.empty()) RemoveClone(clones_.begin()->first);
         projectManager_.UnInit();
+#ifdef __WXMSW__
+        // wxAUI normally relayouts the remaining pages after every removal.
+        // During teardown their splitters no longer have a top-level parent.
+        for (auto *book : tabGroups_) if (book) book->Freeze();
+#endif
     }
 
 intptr_t MainFrame::send(int doc, unsigned msg, uintptr_t wp, intptr_t lp)  {
@@ -961,9 +1029,20 @@ void MainFrame::setWebLauncher(std::function<bool(const std::string &,const std:
 
 void MainFrame::setQuickPrintAction(std::function<void(int,bool)> action) { quickPrintAction_ = std::move(action); }
 
+static std::string linkTextAt(EditorBridge *view,intptr_t pos,const EditorSettings &settings) {
+    if (!settings.urlStyle || !view->send(SCI_INDICATORVALUEAT,UrlIndicator,pos)) return {};
+    const auto a = view->send(SCI_INDICATORSTART,UrlIndicator,pos),b = view->send(SCI_INDICATOREND,UrlIndicator,pos);
+    if (a < 0 || b <= a || size_t(b-a) > ResourceLimits::mib(settings.resources.selectionTextMiB)) return {};
+    std::string url(size_t(b-a)+1,0);
+    Sci_TextRangeFull range{{a,b},url.data()};
+    view->send(SCI_GETTEXTRANGEFULL,0,reinterpret_cast<intptr_t>(&range));
+    url.resize(size_t(b-a));
+    return url;
+}
+
 bool MainFrame::BrowserCommand(Command command) {
         const bool named = command >= CmdBrowserFirefox && command <= CmdBrowserIE;
-        if ((command < CmdOpenUrl || command > CmdSearchEngine) && !named) return false;
+        if ((command < CmdOpenUrl || command > CmdSearchEngine) && !named && command != CmdCopyLink) return false;
         auto settings = app_.settings(); std::string error;
         std::string selectedBrowser = settings.browserPath;
         if (named) {
@@ -1025,15 +1104,11 @@ bool MainFrame::BrowserCommand(Command command) {
                 }
                 url = internetSearchUrl(text,settings);
             } else {
-                const auto pos = view->send(SCI_GETCURRENTPOS);
-                if (!settings.urlStyle || !view->send(SCI_INDICATORVALUEAT,UrlIndicator,pos)) {
-                    setStatus("光标处没有可打开的链接。"); return true;
-                }
-                const auto a = view->send(SCI_INDICATORSTART,UrlIndicator,pos),b = view->send(SCI_INDICATOREND,UrlIndicator,pos);
-                url.assign(size_t(b-a)+1,0); Sci_TextRangeFull range{{a,b},url.data()};
-                view->send(SCI_GETTEXTRANGEFULL,0,reinterpret_cast<intptr_t>(&range)); url.resize(size_t(b-a));
+                url = linkTextAt(view,view->send(SCI_GETCURRENTPOS),settings);
+                if (url.empty()) { setStatus("光标处没有链接或链接超出文本资源限额。"); return true; }
             }
         }
+        if (command == CmdCopyLink) { WriteClipboardText(url); return true; }
         if (!openWebAddress(url,named ? selectedBrowser : command == CmdBrowserPreview ? settings.browserPath : std::string(),error)) alert(error);
         return true;
     }
@@ -1136,6 +1211,7 @@ void MainFrame::settingsChanged(const EditorSettings &settings)  {
         }
         if (distractionFree_) toggleDistractionFree();
         toolbar_->Show(settings.toolbarVisible); status_->Show(settings.statusbarVisible);
+        docPeekOnTab_ = settings.docPeekOnTab;
         for (size_t group = 0;group < 2;++group) {
             auto *book = tabGroups_[group];
             long style = book->GetWindowStyleFlag();
@@ -1859,10 +1935,16 @@ void MainFrame::OpenInput(const std::string &path,uint64_t line ,uint64_t column
         std::error_code ec;
         if (std::filesystem::is_directory(std::filesystem::u8path(path),ec)) {
             workspace_->setFolder(path); ShowWorkspace(true); ApplyViews(); Layout();
-        } else if (line && needsDiskDocument(path)) OpenDiskEditor(path,false,false,line,column);
-        else {
+        } else {
+            // Resolve already-open tabs before applying a changed paging threshold.
             app_.openPath(path);
-            if (line) for (const auto &doc : app_.documents()) if (doc.id == app_.activeDocument() && doc.path == path) app_.gotoLine(line,column);
+            if (!line) return;
+            auto *disk = ActiveDisk();
+            const auto current = disk ? disk->input() : app_.documentPath(app_.activeDocument());
+            if (current != path && !std::filesystem::equivalent(std::filesystem::u8path(current),
+                std::filesystem::u8path(path),ec)) return;
+            if (disk) disk->gotoLine(line,column);
+            else app_.gotoLine(line,column);
         }
     }
 
@@ -1883,7 +1965,7 @@ bool MainFrame::openSpecialFile(const std::string &path)  {
             if (frame->path() == path || (std::filesystem::equivalent(std::filesystem::u8path(frame->path()),
                 std::filesystem::u8path(path),ec) && !ec)) { SelectDocument(id); return true; }
         }
-        if (!needsDiskDocument(path)) return false;
+        if (!needsDiskDocument(path,app_.ordinaryOpenLimit())) return false;
         OpenDiskEditor(path,false); return true;
     }
 
@@ -1928,7 +2010,12 @@ bool MainFrame::openSpecialResult(const SearchResult &hit)  {
                 SelectDocument(id); frame->gotoResult(hit); return true;
             }
         }
-        if (!needsDiskDocument(hit.path)) return false;
+        if (!needsDiskDocument(hit.path,app_.ordinaryOpenLimit())) return false;
+        for (const auto &doc : app_.documents()) {
+            std::error_code ec;
+            if (!doc.path.empty() && (doc.path == hit.path || std::filesystem::equivalent(
+                std::filesystem::u8path(doc.path),std::filesystem::u8path(hit.path),ec))) return false;
+        }
         OpenDiskEditor(hit.path,false)->gotoResult(hit); return true;
     }
 
@@ -2066,14 +2153,17 @@ bool MainFrame::applyFolderSnapshots(std::vector<FolderReplacement> &files,size_
             if (saveFiles) {
                 // Use the existing paged save path: it owns worker exclusion,
                 // encoding, source validation, backup, save point and UI refresh.
-                while (item.frame->busy()) {
-                    wxYieldIfNeeded(); std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                }
+                // A nested yield may not dispatch timer messages. Drain the
+                // paged editor's worker directly while the windows are disabled.
+                const auto pollEditor = [&] {
+                    item.frame->poll();
+                    wxYieldIfNeeded();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                };
+                while (item.frame->busy()) pollEditor();
                 bool finished = false,saved = false;
                 item.frame->save(false,[&](bool result) { saved = result; finished = true; });
-                while (!finished) {
-                    wxYieldIfNeeded(); std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                }
+                while (!finished) pollEditor();
                 if (!saved) {
                     error = "分页文件替换结果未能保存，编辑器内容保留并可撤销：\n"+item.frame->path();
                     return false;
@@ -2303,6 +2393,9 @@ DiskEditorFrame *MainFrame::OpenDiskEditor(const std::string &path,bool hex,bool
         });
         if (app_.globalReadOnly()) frame->setUserReadOnly(true);
         diskDocs_[id] = frame;
+        if (monitoringMode_ && !recovery && !hex) {
+            auto &pending = pendingStartup_[id]; pending.phase = 2; pending.monitor = true;
+        }
         frame->connectHost([this,id,frame] {
             setTabTitle(id,frame->title());
             setTabDecoration(id,frame->pinned(),frame->tabColor());
@@ -2344,6 +2437,14 @@ DiskEditorFrame *MainFrame::OpenDiskEditor(const std::string &path,bool hex,bool
     }
 
 void MainFrame::BindNativeDrop(EditorBridge *view) {
+        view->setLinkMenuBuilder([this,view](wxMenu &menu,intptr_t pos) {
+            const auto &settings = app_.settings();
+            const auto url = linkTextAt(view,pos,settings);
+            if (url.empty()) return;
+            const int id = menu.Append(wxID_ANY,"复制链接地址")->GetId();
+            menu.Bind(wxEVT_MENU,[this,url](wxCommandEvent &) { WriteClipboardText(url); },id);
+            menu.AppendSeparator();
+        });
         view->Bind(NS_EVT_NATIVE_FILES,[this](wxStyledTextEvent &event) {
             const auto paths = nativeDroppedFiles(event.GetText());
             CallAfter([this,paths] { for (const auto &path : paths) OpenInput(U(path)); });
@@ -2376,7 +2477,7 @@ void MainFrame::RebuildToolbar(const EditorSettings &settings) {
         auto style = toolbar_->GetWindowStyleFlag() & ~wxAUI_TB_TEXT;
         if (settings.toolbarStyle == 5) style |= wxAUI_TB_TEXT;
         toolbar_->SetWindowStyleFlag(style);
-        toolbar_->SetArtProvider(new EditorToolbarArt(settings.theme));
+        toolbar_->SetArtProvider(new EditorToolbarArt());
         toolbar_->SetMargins(FromDIP(10),FromDIP(6));
         toolbar_->SetToolPacking(FromDIP(4));
         toolbar_->SetToolBorderPadding(FromDIP(6));
@@ -2406,10 +2507,10 @@ void MainFrame::RebuildToolbar(const EditorSettings &settings) {
             toolbar_->AddTool(command,label,normal,disabled,ToggleToolbarAction(command) ? wxITEM_CHECK : wxITEM_NORMAL,label,{},nullptr);
         }
         toolbar_->Realize();
-        projectManager_.SetArtProvider(new EditorDockArt(settings,*this));
+        projectManager_.SetArtProvider(new EditorDockArt(*this));
         for (auto *book : tabGroups_) if (book)
             if (auto *manager = wxAuiManager::GetManager(book))
-                manager->SetArtProvider(new EditorDockArt(settings,*book));
+                manager->SetArtProvider(new EditorDockArt(*book));
         if (!error.empty()) wxLogWarning("%s",W(error));
     }
 
@@ -3129,6 +3230,9 @@ void MainFrame::SyncViewMenu(int doc) {
     }
 
 void MainFrame::UpdateViewMenu() {
+#if defined(__WXMSW__) && wxUSE_TASKBARICON
+        MenuBar()->Check(CmdMinimizeToTray,bool(tray_));
+#endif
         for (const auto &[id,value] : std::vector<std::pair<int,bool>>{
             {CmdDualView,dualView_},{CmdDualHorizontal,dualHorizontal_},{CmdDocumentMap,documentMap_},
             {CmdSyncScroll,sync_.vertical},{CmdSyncHorizontal,sync_.horizontal},{CmdSyncZoom,sync_.zoom},
@@ -3953,6 +4057,7 @@ void MainFrame::CreateMenus() {
         auto *file=new wxMenu();
         Add(file,CmdNew,"新建\tCtrl+N"); Add(file,CmdOpen,"打开...\tCtrl+O"); Add(file,CmdSave,"保存\tCtrl+S");
         Add(file,CmdSaveAs,"另存为...\tCtrl+Alt+S"); Add(file,CmdSaveAll,"全部保存\tCtrl+Shift+S");
+        file->AppendCheckItem(CmdCycleSave,"每 3 分钟保存已修改的普通文件（本次运行）");
         Add(file,CmdRenameFile,"重命名文件..."); Add(file,CmdDeleteFile,"移入回收站...");
         recentMenu_=new wxMenu(); file->AppendSubMenu(recentMenu_,"最近文件"); file->AppendSeparator();
         Add(file,CmdPageSetup,"页面设置..."); Add(file,CmdPrintSettings,"打印设置…"); Add(file,CmdPrintPreview,"打印预览...");
@@ -4047,10 +4152,13 @@ void MainFrame::CreateMenus() {
         view->AppendCheckItem(CmdWrapSymbols,"显示自动换行符号");
         view->AppendCheckItem(CmdToolbar,"显示工具栏"); view->AppendCheckItem(CmdStatusbar,"显示状态栏");
         view->AppendCheckItem(CmdTabbar,"显示标签栏"); Add(view,CmdAllSymbols,"显示全部空白与换行符");
+#if defined(__WXMSW__) && wxUSE_TASKBARICON
+        view->AppendCheckItem(CmdMinimizeToTray,"最小化到系统托盘（本次运行）");
+#endif
         auto *tools=new wxMenu();
         Add(tools,CmdSettings,"设置..."); Add(tools,CmdImportNppConfiguration,"导入 Notepad++ 配置...");
         Add(tools,CmdCompletePath,"补全文件路径\tCtrl+Alt+Space");
-        Add(tools,CmdOpenUrl,"打开光标处链接"); Add(tools,CmdInternetSearch,"选区联网搜索");
+        Add(tools,CmdOpenUrl,"打开光标处链接"); Add(tools,CmdCopyLink,"复制光标处链接"); Add(tools,CmdInternetSearch,"选区联网搜索");
         Add(tools,CmdSearchEngine,"搜索引擎设置…"); Add(tools,CmdBrowserChoose,"选择预览浏览器…");
         Add(tools,CmdBrowserPreview,"在指定浏览器中预览当前文件");
         auto *browsers = new wxMenu;
@@ -4090,7 +4198,10 @@ void MainFrame::CreateMenus() {
         tools->AppendSubMenu(convert,"格式化与转换（选区或全文）");
         tools->AppendSeparator();
         for(const char *group:{"会话与文件","编码","搜索结果","文本处理","书签与折叠","宏","代码补全","视图"}) {
-            auto *sub=new wxMenu(); for(const auto &entry:extraCommands) if(std::string(extraCommandGroup(entry.command))==group) Add(sub,entry.command,W(entry.label));
+            auto *sub=new wxMenu(); for(const auto &entry:extraCommands)
+                if (entry.command != CmdCopyLink && entry.command != CmdBatchRules &&
+                    entry.command != CmdBatchRename && entry.command != CmdBatchEncoding &&
+                    std::string(extraCommandGroup(entry.command))==group) Add(sub,entry.command,W(entry.label));
             tools->Append(wxID_ANY,W(group),sub);
         }
         auto *languages=new wxMenu();
@@ -4187,6 +4298,35 @@ void MainFrame::RefreshRecentFiles() {
         Add(menu,CmdTabMoveFirst,"移到首位"); Add(menu,CmdTabMoveLast,"移到末位");
     }
 
+#if defined(__WXMSW__) && wxUSE_TASKBARICON
+void MainFrame::SetTrayMode(bool enabled) {
+    if (!enabled) {
+        tray_.reset();
+    } else if (!tray_) {
+        auto icon = std::make_unique<TrayIcon>([this](TrayIcon::Action action) {
+            // The shell popup must have finished dispatching before removing its icon.
+            CallAfter([this,action] {
+                if (!tray_ || closing_ || IsBeingDeleted()) return;
+                if (!IsShown()) Show();
+                if (IsIconized()) Iconize(false);
+                Raise();
+                if (action == TrayIcon::Action::Disable) { SetTrayMode(false); return; }
+                if (action == TrayIcon::Action::Restore || !CanAcceptForwardedFiles()) return;
+                wxCommandEvent event(wxEVT_MENU,action == TrayIcon::Action::Open ? CmdOpen : CmdNew);
+                OnMenu(event);
+                if (action == TrayIcon::Action::NewAndPaste && !ActiveDisk()) {
+                    wxCommandEvent paste(wxEVT_MENU,CmdPaste);
+                    OnMenu(paste);
+                }
+            });
+        });
+        if (icon->ensureInstalled()) tray_ = std::move(icon);
+        else setStatus("无法创建系统托盘图标，保留普通最小化方式。");
+    }
+    MenuBar()->Check(CmdMinimizeToTray,bool(tray_));
+}
+#endif
+
 void MainFrame::OnMenu(wxCommandEvent &event) {
         if (app_.macroPlaying() && !macroHostDispatch_) return;
         if (event.GetId() == CmdRedact && wxGetKeyState(WXK_SHIFT)) event.SetId(CmdRedactBullet);
@@ -4195,6 +4335,9 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
         if(event.GetId()==CmdExit || event.GetId()==wxID_EXIT){Close();return;}
         const int command = event.GetId();
         const bool sidebarProject = event.GetEventObject() == workspace_;
+#if defined(__WXMSW__) && wxUSE_TASKBARICON
+        if (command == CmdMinimizeToTray) { SetTrayMode(!tray_); return; }
+#endif
         if (command >= NppMenuMessageBase && command < NppMenuMessageBase+100) {
             ImportedShortcut binding; binding.message = nppEditorMessage(command-NppMenuMessageBase+42000);
             if (binding.message) PerformImported(binding);
@@ -4202,6 +4345,13 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
         }
         App::MacroCaptureGuard macroCapture(app_,app_.recordApplicationCommand(static_cast<Command>(command)));
         switch (command) {
+        case CmdCycleSave:
+            if (cycleSave_.IsRunning()) cycleSave_.Stop();
+            else if (!app_.savingForbidden()) cycleSave_.Start(3*60*1000);
+            MenuBar()->Check(CmdCycleSave,cycleSave_.IsRunning());
+            setStatus(cycleSave_.IsRunning() ? "已开启定时保存，跳过新建、只读、分页和外部已修改文件。" :
+                app_.savingForbidden() ? "当前实例禁止保存。" : "已关闭定时保存。");
+            return;
         case CmdBatchRules: {
             NddRulesDialog dialog(this,[this](const auto &rules,auto action,uint64_t &count,std::string &error) {
                 return RunBatchRules(rules,action,count,error);
@@ -4417,7 +4567,7 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
             case CmdOpenAllRecentFiles: case CmdClearRecentFiles:
             case CmdFindInFolder: case CmdReplaceInFolder: case CmdFindInProject: case CmdFindAllOpen:
             case CmdNextResult: case CmdPrevResult: case CmdCancelSearch: case CmdSearchResults:
-            case CmdSettings: case CmdStyleSettings: case CmdShortcutSettings: case CmdImportTheme: case CmdPrintNow:
+            case CmdSettings: case CmdStyleSettings: case CmdShortcutSettings: case CmdPrintNow:
             case CmdFocusSearchResults: case CmdColumnModeTip:
             case CmdImportNppConfiguration: case CmdPageSetup: case CmdPrintSettings: case CmdPrintColours: case CmdHashFile:
             case CmdGenerateMd5: case CmdGenerateSha256: case CmdGenerateSha1: case CmdGenerateSha512:
@@ -4636,13 +4786,6 @@ void MainFrame::OnMenu(wxCommandEvent &event) {
                 "3. 把光标放到矩形起点，点击“编辑 → 开始/结束 按列选取”；"
                 "移动到矩形终点，再执行一次同一命令。"));
             return;
-        case CmdImportTheme: {
-            wxFileDialog dialog(this,"导入主题",{},"","XML 主题|*.xml;*.nstheme",wxFD_OPEN|wxFD_FILE_MUST_EXIST);
-            if (dialog.ShowModal() != wxID_OK) return;
-            auto settings = app_.settings(); std::string error;
-            if (!importTheme(U(dialog.GetPath()),settings,error) || !app_.setSettings(settings)) alert(error);
-            return;
-        }
         case CmdSettings: case CmdStyleSettings: case CmdShortcutSettings: {
             SettingsDialog dialog(this,app_.settings(),shortcutCommands_,
                 command == CmdStyleSettings ? "语言样式" : command == CmdShortcutSettings ? "快捷键" : "");
@@ -4899,6 +5042,36 @@ void MainFrame::OnMenuOpen(wxMenuEvent &event) {
         event.Skip();
     }
 
+wxString MainFrame::TabToolTip(int id,const wxString &title) const {
+        const auto found = docs_.find(id);
+        if (found == docs_.end() || closing_ || restoringTabs_) return title;
+        const auto path = app_.documentPath(id);
+        const wxString header = path.empty() ? title : W(path);
+        if (!docPeekOnTab_) return header;
+        for (auto *book : tabGroups_)
+            if (book && IdOf(book->GetCurrentPage()) == id) return header;
+        const auto preview = tabPreviewText(*found->second->activeView());
+        return preview.empty() ? header : header+"\n\n"+preview;
+    }
+
+void MainFrame::OnTabHover(wxMouseEvent &event) {
+        // AUI reads its local page tooltip in the stock motion handler after this event.
+        event.Skip();
+        auto *control = dynamic_cast<wxAuiTabCtrl *>(event.GetEventObject());
+        if (!control || closing_) return;
+        if (!event.Moving() || control->ButtonHitTest(event.GetPosition())) {
+            if (control->GetToolTip()) control->UnsetToolTip();
+            return;
+        }
+        const auto hit = control->TabHitTest(event.GetPosition());
+        if (!hit) return;
+        auto &page = control->GetPage(hit.pos);
+        if (page.hover && control->GetToolTip() && control->GetToolTipText() == page.tooltip) return;
+        const auto id = IdOf(hit.window);
+        const auto title = tabTitles_.find(id);
+        page.tooltip = TabToolTip(id,title == tabTitles_.end() ? page.caption : title->second);
+    }
+
 void MainFrame::OnTabDoubleClick(wxMouseEvent &event) {
         if (app_.macroPlaying()) return;
         if (!app_.settings().tabDoubleClickClose) { event.Skip(); return; }
@@ -4912,6 +5085,11 @@ void MainFrame::OnTabDoubleClick(wxMouseEvent &event) {
 void MainFrame::OnPageChanged(wxAuiNotebookEvent &event) {
         if (auto *book = dynamic_cast<wxAuiNotebook *>(event.GetEventObject()))
             if (auto *control = book->GetActiveTabCtrl()) {
+                control->UnsetToolTip();
+                control->Unbind(wxEVT_MOTION,&MainFrame::OnTabHover,this);
+                control->Bind(wxEVT_MOTION,&MainFrame::OnTabHover,this);
+                control->Unbind(wxEVT_LEAVE_WINDOW,&MainFrame::OnTabHover,this);
+                control->Bind(wxEVT_LEAVE_WINDOW,&MainFrame::OnTabHover,this);
                 control->Unbind(wxEVT_LEFT_DCLICK,&MainFrame::OnTabDoubleClick,this);
                 control->Bind(wxEVT_LEFT_DCLICK,&MainFrame::OnTabDoubleClick,this);
             }
@@ -4944,6 +5122,11 @@ void MainFrame::OnPageClose(wxAuiNotebookEvent &event) {
 
 void MainFrame::OnTimer(wxTimerEvent &event) {
         if (sessionIOBusy_) return;
+        if (event.GetId() == cycleSave_.GetId()) {
+            if (cycleSave_.IsRunning() && IsEnabled() && !closing_ && !preparingClose_ && !tabGroupBusy_)
+                app_.saveModifiedFilesOnTimer();
+            return;
+        }
         if(event.GetId()==wxID_HIGHEST+26) {
             ApplyPendingStartup();
             PollStartupAutomation();
@@ -5019,7 +5202,7 @@ void MainFrame::OnClose(wxCloseEvent &event) {
             closing_ = false; CancelDiskClose(); event.Veto(); return;
         }
         app_.cancelBackground(); app_.waitBackground();
-        closing_=true; timer_.Stop(); checkpoint_.Stop(); navigationTimer_.Stop(); backgroundTimer_.Stop(); event.Skip();
+        closing_=true; cycleSave_.Stop(); timer_.Stop(); checkpoint_.Stop(); navigationTimer_.Stop(); backgroundTimer_.Stop(); event.Skip();
     }
 
 void MainFrame::PrepareDiskClose() {

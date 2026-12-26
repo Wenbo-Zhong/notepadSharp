@@ -21,6 +21,9 @@ public:
         mode_->Append("编号"); mode_->Append("文字"); mode_->SetSelection(state_.numbers ? 0 : 1);
         language_.choices(mode_,"ColumnEditor",{2033,2023}); add("内容",mode_,0);
         text_ = new wxTextCtrl(this,wxID_ANY,wxString::FromUTF8(state_.text)); text_->SetName("column_text"); add("文字",text_,2023);
+        prefix_ = new wxTextCtrl(this,wxID_ANY,wxString::FromUTF8(state_.prefix));
+        prefix_->SetName("column_prefix"); prefix_->SetMaxLength(256);
+        prefix_->SetHint("例如 ID- 或 0x"); add("编号前缀",prefix_,0);
         start_ = new wxTextCtrl(this,wxID_ANY); start_->SetName("column_start"); add("起始编号",start_,2030);
         step_ = new wxTextCtrl(this,wxID_ANY); step_->SetName("column_step"); add("递增量",step_,2031);
         repeat_ = new wxTextCtrl(this,wxID_ANY); repeat_->SetName("column_repeat"); add("重复次数",repeat_,2036);
@@ -44,6 +47,7 @@ public:
         SetSizerAndFit(root); language_.apply(this,settings); Fit(); SetMinSize(GetSize()); CentreOnParent();
         renderNumbers();
         mode_->Bind(wxEVT_CHOICE,[this](wxCommandEvent &) { state_.numbers = mode_->GetSelection() == 0; updateMode(); });
+        prefix_->Bind(wxEVT_TEXT,[this](wxCommandEvent &) { state_.prefix = prefix_->GetValue().utf8_string(); });
         text_->Bind(wxEVT_TEXT,[this](wxCommandEvent &) { state_.text = text_->GetValue().utf8_string(); updateMode(); });
         for (const auto &entry : std::vector<std::pair<wxTextCtrl *,int32_t *>>{
             {start_,&state_.initial},{step_,&state_.increase},{repeat_,&state_.repeat}}) {
@@ -53,7 +57,9 @@ public:
                 int32_t parsed;
                 if (text.empty()) *value = -1;
                 else if (parseColumnNumber(text,state_.format,parsed) && (field != repeat_ || parsed >= 0)) {
-                    *value = parsed; error_->SetLabel("");
+                    // wxMSW can send a second event after a rejected edit restores the old value.
+                    if (*value != parsed) error_->SetLabel("");
+                    *value = parsed;
                 } else {
                     renderNumbers(); error_->SetLabel("请输入当前进制的有效整数；重复次数须为非负数。"); Layout();
                 }
@@ -78,6 +84,8 @@ public:
         ColumnRequest request; request.original = true; request.numbers = state_.numbers;
         request.text = text_->GetValue().utf8_string(); request.format = state_.format; request.leading = state_.leading;
         if (request.numbers) {
+            state_.prefix = prefix_->GetValue().utf8_string();
+            request.prefix = state_.prefix;
             int32_t start,step,repeat;
             if (!parseColumnNumber(start_->GetValue().utf8_string(),state_.format,start) ||
                 !parseColumnNumber(step_->GetValue().utf8_string(),state_.format,step) ||
@@ -102,12 +110,12 @@ private:
     }
     void updateMode() {
         const bool numbers = mode_->GetSelection() == 0;
-        text_->Enable(!numbers); start_->Enable(numbers); step_->Enable(numbers); repeat_->Enable(numbers);
+        prefix_->Enable(numbers); text_->Enable(!numbers); start_->Enable(numbers); step_->Enable(numbers); repeat_->Enable(numbers);
         format_->Enable(numbers); leading_->Enable(numbers); hexCase_->Enable(numbers && format_->GetSelection() == 1);
         FindWindow(wxID_OK)->Enable(numbers || !text_->GetValue().empty());
     }
     wxChoice *mode_,*format_,*hexCase_,*leading_;
-    wxTextCtrl *text_,*start_,*step_,*repeat_;
+    wxTextCtrl *prefix_,*text_,*start_,*step_,*repeat_;
     wxStaticText *error_;
     ColumnEditorSettings state_;
     ColumnRequest result_;

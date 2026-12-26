@@ -1886,7 +1886,7 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
             view->setDual(true,true);
             const auto settings=a.settings();
             auto edited=settings;
-            edited.theme="Dark"; edited.tabWidth=8; edited.useTabs=true; edited.backspaceUnindent=true; edited.fontSize=15;
+            edited.tabWidth=8; edited.useTabs=true; edited.backspaceUnindent=true; edited.fontSize=15;
             edited.styles.push_back({"python",5,0x123456,-1,true,true});
             require(a.setSettings(edited),"valid settings accepted");
             require(view->primary()->GetTabWidth()==8 && view->secondary()->GetTabWidth()==8 &&
@@ -1894,9 +1894,9 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
                     view->primary()->send(SCI_GETBACKSPACEUNINDENTS) && view->secondary()->send(SCI_GETBACKSPACEUNINDENTS),
                     "global indentation applies to both views for an inheriting language");
             a.onCommand(static_cast<Command>(CmdLanguageBase+3));
-            require(view->primary()->StyleGetBackground(STYLE_DEFAULT)==wxColour(0x24,0x24,0x24) &&
-                    view->secondary()->StyleGetBackground(STYLE_DEFAULT)==wxColour(0x24,0x24,0x24),
-                    "theme applies to both shared views");
+            require(view->primary()->StyleGetBackground(STYLE_DEFAULT)==*wxWHITE &&
+                    view->secondary()->StyleGetBackground(STYLE_DEFAULT)==*wxWHITE,
+                    "both shared views keep the default light editor background");
             require(view->primary()->StyleGetForeground(5)==wxColour(0x56,0x34,0x12) &&
                     view->secondary()->StyleGetForeground(5)==wxColour(0x56,0x34,0x12),
                     "per-language style applies using lexer style number");
@@ -1917,7 +1917,7 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
                     !view->primary()->GetUseTabs() && !view->secondary()->GetUseTabs() &&
                     !view->primary()->send(SCI_GETBACKSPACEUNINDENTS) && !view->secondary()->send(SCI_GETBACKSPACEUNINDENTS),
                     "independent language width, spaces and backspace settings refresh both views");
-            require(view->documentMap()->StyleGetSize(0)==2,"minimap retains compact font after theme changes");
+            require(view->documentMap()->StyleGetSize(0)==2,"minimap retains compact font after language style changes");
             std::string lines;
             for (int i=0;i<300;++i) lines+="line "+std::to_string(i)+"\n";
             h.text(lines.c_str());
@@ -1958,18 +1958,19 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
             const auto choices=lexerStyleChoices("python");
             require(std::any_of(choices.begin(),choices.end(),[](const auto &s) { return s.style==5 && s.name=="Keyword"; }),
                     "style settings use actual lexer style descriptions");
-            EditorSettings s; s.theme="Dark"; s.fontFace="JetBrains Mono"; s.tabWidth=2;
+            EditorSettings s; s.fontFace="JetBrains Mono"; s.tabWidth=2;
+            s.styles.push_back({"*",STYLE_DEFAULT,0x112233,0x111111});
             s.styles.push_back({"python",5,0x112233,0x445566,true,false});
             s.shortcuts[CmdFind]="Ctrl+Shift+K";
             const auto path=(std::filesystem::temp_directory_path()/"notepadsharp-settings-test.nsp").u8string();
             require(saveSettings(path,s),"settings file saves");
             EditorSettings loaded;
-            require(loadSettings(path,loaded) && loaded.theme=="Dark" && loaded.fontFace==s.fontFace &&
+            require(loadSettings(path,loaded) && loaded.fontFace==s.fontFace &&
                     loaded.styles.size()==1 && loaded.styles[0].background==0x445566 &&
-                    loaded.shortcuts==s.shortcuts,"settings round trip retains language styles and shortcuts");
+                    loaded.shortcuts==s.shortcuts,"legacy theme resets while language styles and shortcuts survive");
             std::ofstream broken(std::filesystem::u8path(path),std::ios::binary|std::ios::trunc); broken<<"invalid"; broken.close();
             const auto old=loaded;
-            require(!loadSettings(path,loaded) && loaded.theme==old.theme,"malformed settings leave current values untouched");
+            require(!loadSettings(path,loaded) && loaded.fontFace==old.fontFace && loaded.shortcuts==old.shortcuts && loaded.styles.size()==old.styles.size(),"malformed settings leave current values untouched");
             std::filesystem::remove(std::filesystem::u8path(path));
             const std::vector<ShortcutCommand> commands={{CmdFind,"Find","Ctrl+F"},{CmdSave,"Save","Ctrl+S"}};
             wxAcceleratorEntry entry;
@@ -1999,7 +2000,7 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
             {
                 TestHost h; h.configPath=directory.u8string();
                 App a(h); h.observer=&a; a.start();
-                auto s=a.settings(); s.theme="Dark"; s.tabWidth=7; s.useTabs=true; s.restoreSession=false;
+                auto s=a.settings(); s.tabWidth=7; s.useTabs=true; s.restoreSession=false;
                 s.defaultEncoding="UTF-16 LE"; s.defaultEol=SC_EOL_LF;
                 require(a.setSettings(s),"persist custom startup settings");
                 h.text("unsaved work"); a.checkpoint();
@@ -2007,9 +2008,9 @@ int runTests(bool diskOnly = false,bool navigationOnly = false,bool nativeCoreOn
             {
                 TestHost h; h.configPath=directory.u8string();
                 App a(h); h.observer=&a; a.start();
-                require(h.text().empty() && a.settings().theme=="Dark" && h.sci(SCI_GETTABWIDTH)==7 &&
+                require(h.text().empty() && h.sci(SCI_STYLEGETBACK,STYLE_DEFAULT)==0xffffff && h.sci(SCI_GETTABWIDTH)==7 &&
                         h.sci(SCI_GETUSETABS) && h.sci(SCI_GETEOLMODE)==SC_EOL_LF,
-                        "startup settings survive restart and session restoration can be disabled");
+                        "default appearance and custom startup settings survive with session restoration disabled");
                 require(h.lastStatus.find("UTF-16 LE")!=std::string::npos,"default encoding applies to new document");
             }
             std::filesystem::remove_all(directory);

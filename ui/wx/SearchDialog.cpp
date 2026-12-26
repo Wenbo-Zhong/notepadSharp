@@ -6,6 +6,7 @@
 #include <wx/slider.h>
 #include <wx/dirdlg.h>
 #include <wx/weakref.h>
+#include "AtomicFile.h"
 #include "TextEncoding.h"
 #include "SearchPreferences.h"
 #include "FolderFilters.h"
@@ -32,18 +33,41 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
     page_->SetSelection(0);
     root->Add(page_,0,wxEXPAND|wxALL,8); page_->Show(!parametersOnly);
     page_->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED,[this](wxBookCtrlEvent &) { wxCommandEvent event; OnSyntax(event); });
-    auto *grid=new wxFlexGridSizer(2,2,6,8);
+    auto *inputs = new wxBoxSizer(wxHORIZONTAL);
+    auto *grid=new wxFlexGridSizer(0,2,FromDIP(6),FromDIP(8));
     auto *findLabel = new wxStaticText(this,wxID_ANY,"查找目标：");
     language_.label(findLabel,"Find",1620); grid->Add(findLabel,0,wxALIGN_CENTER_VERTICAL);
     wxControl *findControl = parametersOnly ? static_cast<wxControl *>(new wxTextCtrl(this,wxID_ANY)) :
         static_cast<wxControl *>(new wxComboBox(this,wxID_ANY));
     find_ = dynamic_cast<wxTextEntry *>(findControl); findControl->SetName("search_find"); grid->Add(findControl,1,wxEXPAND);
-    auto *replaceLabel = new wxStaticText(this,wxID_ANY,"替换为：");
-    language_.label(replaceLabel,"Find",1611); grid->Add(replaceLabel,0,wxALIGN_CENTER_VERTICAL);
+    replaceLabel_ = new wxStaticText(this,wxID_ANY,"替换为：");
+    language_.label(replaceLabel_,"Find",1611); grid->Add(replaceLabel_,0,wxALIGN_CENTER_VERTICAL);
     wxControl *replaceControl = parametersOnly ? static_cast<wxControl *>(new wxTextCtrl(this,wxID_ANY)) :
         static_cast<wxControl *>(new wxComboBox(this,wxID_ANY));
     replace_ = dynamic_cast<wxTextEntry *>(replaceControl); replaceControl->SetName("search_replace"); grid->Add(replaceControl,1,wxEXPAND);
-    grid->AddGrowableCol(1,1);root->Add(grid,0,wxEXPAND|wxLEFT|wxRIGHT,8);
+    grid->AddGrowableCol(1,1);
+    inputs->Add(grid,1,wxEXPAND);
+    if (!parametersOnly) {
+        transferButtons_ = new wxBoxSizer(wxHORIZONTAL);
+        const auto transfer = [&](const char *name,const char *label,int direction) {
+            auto *button = new wxButton(this,wxID_ANY,W(label),wxDefaultPosition,wxDefaultSize,wxBU_EXACTFIT);
+            button->SetName(name);
+            button->SetMinSize(wxSize(FromDIP(direction ? 32 : 54),-1));
+            transferButtons_->Add(button,0,wxLEFT,FromDIP(4));
+            button->Bind(wxEVT_BUTTON,[this,direction](wxCommandEvent &) {
+                const auto find = find_->GetValue(), replace = replace_->GetValue();
+                if (find == replace) return;
+                // A one-way copy never clears the destination. Swapping permits either side to be empty.
+                if (direction == 0 || (direction < 0 && !replace.empty())) find_->ChangeValue(replace);
+                if (direction == 0 || (direction > 0 && !find.empty())) replace_->ChangeValue(find);
+            });
+        };
+        transfer("search_swap","交换",0);
+        transfer("search_copy_to_replace","↓",1);
+        transfer("search_copy_to_find","↑",-1);
+        inputs->Add(transferButtons_,0,wxALIGN_CENTER_VERTICAL);
+    }
+    root->Add(inputs,0,wxEXPAND|wxLEFT|wxRIGHT,FromDIP(8));
     auto *opts=new wxFlexGridSizer(3,3,2,12);
     matchCase_=new wxCheckBox(this,wxID_ANY,"匹配大小写");wholeWord_=new wxCheckBox(this,wxID_ANY,"全词匹配");
     matchCase_->SetName("search_match_case"); wholeWord_->SetName("search_whole_word");
@@ -55,6 +79,7 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
         {backwards_,1722},{selection_,1632},{dot_,1703}}) language_.label(entry.first,"Find",entry.second);
     for(auto *c:{matchCase_,wholeWord_,wrap_,backwards_,selection_,dot_})opts->Add(c,0,wxALL,3);
     root->Add(opts,0,wxALL,6);
+    options_ = opts;
     if (!parametersOnly) {
         folderOptions_ = new wxPanel(this);
         auto *folder = new wxBoxSizer(wxVERTICAL);
@@ -66,6 +91,12 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
         row->Add(directory_,1,wxEXPAND);
         auto *browse = new wxButton(directoryRow_,wxID_ANY,"浏览…"); row->Add(browse,0,wxLEFT,6);
         browse->SetName("search_browse");
+        auto *activeDir = new wxButton(directoryRow_,wxID_ANY,"当前文件目录",wxDefaultPosition,wxDefaultSize,wxBU_EXACTFIT);
+        activeDir->SetName("search_directory_from_document");
+        activeDir->SetToolTip("使用当前文档所在目录");
+        language_.tooltip(activeDir,"find-in-files-dir-from-active-doc-tip","使用当前文档所在目录");
+        activeDir->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { UseActiveDirectory(); });
+        row->Add(activeDir,0,wxLEFT,FromDIP(6));
         directoryRow_->SetSizer(row); folder->Add(directoryRow_,0,wxEXPAND|wxBOTTOM,6);
         browse->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
             const auto path = chooseNativeDirectory(this,languageSettings_,
@@ -113,6 +144,7 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
         root->Add(folderOptions_,0,wxEXPAND|wxLEFT|wxRIGHT,8); folderOptions_->Hide();
     }
     auto *modeRow=new wxBoxSizer(wxHORIZONTAL);
+    modeRow_ = modeRow;
     syntax_=new wxChoice(this,wxID_ANY);syntax_->Append("普通");syntax_->Append("扩展");syntax_->Append("正则");
     syntax_->SetSelection(0); syntax_->SetName("search_syntax"); modeRow->Add(syntax_,0,wxRIGHT,12);
     language_.choices(syntax_,"Find",{1625,1626,1605});
@@ -134,21 +166,37 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
             extra->Add(control,0,wxALL,4);
         root->Add(extra,0,wxEXPAND|wxLEFT|wxRIGHT,8);
     }
-    status_=new wxStaticText(this,wxID_ANY,"正则替换支持 \\1、$1、$+{name}。");root->Add(status_,0,wxEXPAND|wxALL,8);
+    auto *feedback = new wxBoxSizer(wxHORIZONTAL);
+    status_=new wxStaticText(this,wxID_ANY,"正则替换支持 \\1、$1、$+{name}。",
+                             wxDefaultPosition,wxDefaultSize,wxST_ELLIPSIZE_END);
+    status_->SetName("search_status");
+    feedback->Add(status_,1,wxALIGN_CENTER_VERTICAL);
+    if (!parametersOnly) {
+        compactOptions_ = new wxStaticText(this,wxID_ANY,"");
+        compactOptions_->SetName("search_compact_options");
+        compactOptions_->Hide();
+        root->Add(compactOptions_,0,wxLEFT|wxRIGHT|wxTOP,FromDIP(8));
+        compactButton_ = new wxButton(this,wxID_ANY,"精简",wxDefaultPosition,wxDefaultSize,wxBU_EXACTFIT);
+        compactButton_->SetName("search_compact");
+        compactButton_->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { ToggleCompactMode(); });
+        feedback->Add(compactButton_,0,wxLEFT|wxALIGN_CENTER_VERTICAL,FromDIP(6));
+    }
+    root->Add(feedback,0,wxEXPAND|wxLEFT|wxRIGHT|wxTOP,FromDIP(8));
     if(parametersOnly) root->Add(CreateStdDialogButtonSizer(wxOK|wxCANCEL),0,wxEXPAND|wxALL,8);
     else {
-        auto *actions=new wxGridSizer(0,5,5,5);
+        auto *actions=new wxBoxSizer(wxHORIZONTAL);
         const struct{const char*name;int tag;} acts[]={{"查找下一个",1},{"查找上一个",2},{"计数",3},
             {"查找当前文档",4},{"查找所有文档",5},{"替换",6},{"全部替换",7},{"替换打开文档",8},{"标记全部",9},{"清除标记",10},
             {"开始搜索",11},{"替换预览",12}};
         const int resources[] = {1,-1,1614,1641,1636,1608,1609,1635,1615,1633,1656,-1};
         for(auto a:acts) {
-            auto *button = new wxButton(this,a.tag,W(a.name)); actions->Add(button,1,wxEXPAND);
+            auto *button = new wxButton(this,a.tag,W(a.name)); actions->Add(button,1,wxEXPAND|wxLEFT|wxRIGHT,FromDIP(2));
             if (resources[a.tag-1] >= 0) language_.label(button,"Find",resources[a.tag-1]);
             if (a.tag==1) language_.tooltip(button,"shift-change-direction-tip","按 Shift+Enter 反向查找。");
         }
         root->Add(actions,0,wxEXPAND|wxALL,8);
         auto *appearance = new wxBoxSizer(wxHORIZONTAL);
+        appearance_ = appearance;
         auto *transparencyLabel = new wxStaticText(this,wxID_ANY,"不透明度");
         appearance->Add(transparencyLabel,0,wxALIGN_CENTER_VERTICAL|wxRIGHT,6);
         opacity_ = new wxSlider(this,wxID_ANY,150,20,200); opacity_->SetName("search_opacity");
@@ -190,7 +238,14 @@ SearchFrame::SearchFrame(wxWindow *owner,bool parametersOnly)
     for (auto *field : {dynamic_cast<wxWindow *>(find_),dynamic_cast<wxWindow *>(replace_),
                        static_cast<wxWindow *>(directory_),static_cast<wxWindow *>(include_)})
         if (field) originalFonts_.push_back({field,field->GetFont()});
-    SetSizerAndFit(root); SetMinSize(wxSize(680,GetSize().y)); CentreOnParent();
+    SetSizer(root);
+    if (parametersOnly) {
+        const auto minimum = GetSizer()->CalcMin();
+        const wxSize size(std::max(FromDIP(480),minimum.x),minimum.y);
+        SetMinClientSize(size);
+        SetClientSize(size);
+    } else ConfigureLanguage(languageSettings_);
+    CentreOnParent();
     Bind(wxEVT_ACTIVATE,&SearchFrame::OnActivate,this);
     wxCommandEvent event; OnSyntax(event);
 }
@@ -220,15 +275,79 @@ void SearchFrame::ConfigureLanguage(const EditorSettings &settings) {
         field->SetFont(font);
     }
     language_.apply(this,settings);
-    if (settings.monospacedFind) for (const auto &[field,font] : originalFonts_) {
-        (void)font;
-        field->SetFont(wxFont(wxFontInfo(field->GetFont().GetPointSize()).Family(wxFONTFAMILY_TELETYPE)));
+    // Interface styling can adjust the native font during the initial layout.
+    // Save that resolved font before temporarily overriding its family.
+    for (auto &[field,font] : originalFonts_) {
+        font = field->GetFont();
+        if (settings.monospacedFind)
+            field->SetFont(wxFont(wxFontInfo(font.GetPointSize()).Family(wxFONTFAMILY_TELETYPE)));
     }
     if (parametersOnly_) {
         SetTitle(W(dialogAttribute(settings,"Find","title","查找与替换")));
     } else {
+        const char *labels[] = {"交换查找和替换的内容","把查找内容复制到替换框","把替换内容复制到查找框"};
+        for (int i=0;i<3;++i)
+            transferButtons_->GetItem(size_t(i))->GetWindow()->SetToolTip(
+                W(dialogItem(settings,"Find/Menu",1726+i,labels[i])));
         wxCommandEvent event; OnSyntax(event);
     }
+}
+void SearchFrame::UseActiveDirectory() {
+    const auto file = std::filesystem::u8path(getActiveDocumentPath_ ? getActiveDocumentPath_() : std::string());
+    std::error_code ec;
+    const auto path = file.empty() ? std::filesystem::path() : std::filesystem::absolute(file,ec);
+    if (ec || path.empty() || !std::filesystem::is_regular_file(path,ec)) {
+        SetFeedback("当前文档尚未保存或文件已不存在，搜索目录保持不变。");
+        return;
+    }
+    directory_->ChangeValue(W(path.parent_path().u8string()));
+    directory_->SetInsertionPointEnd();
+    SetFeedback("已使用当前文档所在目录。");
+}
+void SearchFrame::ToggleCompactMode() {
+    compact_ = !compact_;
+    layoutPage_ = wxNOT_FOUND;
+    wxCommandEvent event;
+    OnSyntax(event);
+    if (writableHistory_ && !layoutPath_.empty()) {
+        std::string error;
+        if (!writeFileAtomic(layoutPath_,compact_ ? "compact\n" : "expanded\n",error))
+            SetFeedback(W("查找窗口布局未保存。"+error));
+    }
+}
+void SearchFrame::UpdateLayout(int page) {
+    const bool replace = page == 1 || page >= 3;
+    replaceLabel_->Show(replace);
+    dynamic_cast<wxWindow *>(replace_)->Show(replace);
+    transferButtons_->ShowItems(replace);
+    options_->ShowItems(!compact_);
+    modeRow_->ShowItems(!compact_);
+    appearance_->ShowItems(!compact_);
+    markLine_->Show(!compact_ && page == 2); purge_->Show(!compact_ && page == 2);
+    twoButtons_->Show(!compact_ && page < 2); regexBackward_->Show(!compact_ && page < 2);
+    compactButton_->SetLabel(Translate(compact_ ? "展开" : "精简"));
+    compactOptions_->Show(compact_);
+    if (compact_) {
+        // Keep search scope visible even when the option controls are collapsed.
+        wxString summary = syntax_->GetStringSelection();
+        const auto showOption = [&](wxCheckBox *option) {
+            if (option->IsEnabled() && option->GetValue()) summary += " · " + option->GetLabelText();
+        };
+        if (syntax_->GetSelection() == 2 && unicode_->GetValue()) summary += " · ICU";
+        for (auto *option : {matchCase_,wholeWord_,wrap_,backwards_,selection_,dot_}) showOption(option);
+        if (page == 2) { showOption(markLine_); showOption(purge_); }
+        compactOptions_->SetLabelText(summary);
+    }
+    folderOptions_->Layout();
+    const auto minimum = GetSizer()->CalcMin();
+    const wxSize required(std::max(FromDIP(620),minimum.x),minimum.y);
+    SetMinClientSize(required);
+    const auto current = GetClientSize();
+    const int height = layoutPage_ != page ? required.y : std::max(required.y,current.y);
+    const wxSize target(std::max(required.x,current.x),height);
+    layoutPage_ = page;
+    if (target != current) SetClientSize(target);
+    Layout();
 }
 void SearchFrame::ShowFor(const FindRequest &seed,bool replaceMode,const std::function<void(const FindRequest &)> &perform) {
     perform_=perform;
@@ -277,17 +396,14 @@ void SearchFrame::OnSyntax(wxCommandEvent &event) {
     projectPanelRow_->Show(page == 4 && bool(getPanelProjects_));
     selection_->Enable(page < 3 && request_.selectionAvailable && !selectionPending_);
     wrap_->Enable(page < 3); backwards_->Enable(page < 3 && allowBackwards);
-    markLine_->Show(page == 2); purge_->Show(page == 2);
-    twoButtons_->Show(page < 2); regexBackward_->Show(page < 2);
     for (int id = 1; id <= 12; ++id) if (auto *button = FindWindow(id)) {
         const bool show = page == 0 ? id <= 5 : page == 1 ? (id <= 2 || (id >= 6 && id <= 8)) :
             page == 2 ? (id == 9 || id == 10) : id >= 11;
-        button->Show(show && (id != 2 || twoButtons_->GetValue()));
+        const bool extra = id == 4 || id == 5 || id == 8;
+        button->Show(show && (id != 2 || twoButtons_->GetValue()) && !(compact_ && extra));
         if (id == 2) button->Enable(allowBackwards);
     }
-    folderOptions_->Layout(); Layout();
-    const auto minimum = GetSizer()->CalcMin(); SetMinSize(wxSize(std::max(680,minimum.x),minimum.y));
-    if (GetSize().y < minimum.y) SetSize(wxSize(GetSize().x,minimum.y));
+    UpdateLayout(page);
     if (event.GetEventType() == wxEVT_CHOICE) StoreOptions();
 }
 void SearchFrame::ConfigureFolders(const std::function<std::vector<WorkspaceProject>()> &projects,
@@ -402,6 +518,10 @@ void SearchFrame::OnAction(wxCommandEvent &event) {
 void SearchFrame::ConfigureHistory(const std::string &directory,bool writable) {
     if (parametersOnly_ || directory.empty()) return;
     historyPath_ = (std::filesystem::u8path(directory)/"search.nsh").u8string(); writableHistory_ = writable;
+    layoutPath_ = (std::filesystem::u8path(directory)/"search-layout.ini").u8string();
+    std::string layout,error;
+    compact_ = readFileBounded(layoutPath_,32,layout,error) && layout == "compact\n";
+    layoutPage_ = wxNOT_FOUND;
     std::error_code ec;
     corruptHistory_ = std::filesystem::exists(std::filesystem::u8path(historyPath_),ec) && !loadSearchHistory(historyPath_,history_);
     if (corruptHistory_)

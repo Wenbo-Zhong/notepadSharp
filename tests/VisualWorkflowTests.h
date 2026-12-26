@@ -19,7 +19,7 @@ inline void runVisualWorkflowTests(const std::filesystem::path &temp) {
     StartupOptions options;
     require(parseStartupOptions({"-fullReadOnlySavingForbidden","-export=functionList","-quickPrint",
         "-monitoringMode","sample.py"},options,error) && options.savingForbidden && options.exportFunctionList &&
-        options.quickPrint && options.monitor,"all four original startup flags are parsed independently");
+        options.quickPrint && options.monitoringMode && !options.monitor,"all four original startup flags are parsed independently");
     require(serializeFunctionList("空\".cpp",{{"free",0,0,{}},{"one",0,0,"Class"},{"two",0,0,"Class"}}) ==
         "{\"root\":\"空\\\".cpp\",\"leaves\":[\"free\"],\"nodes\":[{\"name\":\"Class\",\"leaves\":[\"one\",\"two\"]}]}",
         "function export matches original root/leaves/nodes schema and escapes UTF-8 names");
@@ -457,9 +457,12 @@ inline void runVisualWorkflowTests(const std::filesystem::path &temp) {
             appearance.toolbarStyle = 3; frame.app_.setSettings(appearance);
             const auto filled = imageHash(frame.toolbar_->GetToolBitmap(CmdSave));
             require(regular != filled,"filled toolbar uses separate original artwork");
-            appearance.theme = "Dark"; frame.app_.setSettings(appearance);
-            require(filled != imageHash(frame.toolbar_->GetToolBitmap(CmdSave)),
-                "dark mode selects original dark artwork");
+            const auto &saveButton = originalToolbar()[2];
+            const auto variant = wxSystemSettings::GetAppearance().IsDark() ? 6 : 2;
+            const auto bitmap = frame.toolbar_->GetToolBitmap(CmdSave);
+            const auto expected = ToolbarImages::decode(bundledToolbarAsset(saveButton.resources[variant]),false,bitmap.GetWidth());
+            require(saveButton.originalCommand == 41006 && expected.IsOk() && filled == imageHash(wxBitmap(expected)),
+                "filled toolbar uses the original save icon matching the system appearance");
             appearance.toolbarStyle = 4; frame.app_.setSettings(appearance);
             require(frame.toolbar_->GetToolBitmap(CmdSave).GetLogicalSize() == frame.FromDIP(wxSize(32,32)),
                 "large toolbar uses 32 logical pixels");
@@ -475,13 +478,13 @@ inline void runVisualWorkflowTests(const std::filesystem::path &temp) {
             icons.InitAlpha();
             const auto iconFolder = root/"custom-toolbar"; fs::create_directories(iconFolder);
             require(icons.SaveFile(wxString::FromUTF8((iconFolder/"new.ico").u8string()),wxBITMAP_TYPE_ICO),
-                "create partial custom icon theme");
+                "create partial custom icon set");
             appearance.toolbarHidden.clear(); appearance.toolbarStyle = 1; appearance.toolbarIconDirectory = iconFolder.u8string();
             frame.app_.setSettings(appearance);
             const auto custom = frame.toolbar_->GetToolBitmap(CmdNew).ConvertToImage();
             require(custom.GetRed(0,0) == 233 && custom.GetGreen(0,0) == 17 && custom.GetBlue(0,0) == 59 &&
                 frame.toolbar_->GetToolBitmap(CmdSave).IsOk(),
-                ("partial custom theme overrides present ICO and retains remaining built-ins: "+
+                ("partial custom icon set overrides present ICO and retains remaining built-ins: "+
                     std::to_string(custom.GetRed(0,0))+","+std::to_string(custom.GetGreen(0,0))+","+
                     std::to_string(custom.GetBlue(0,0))).c_str());
             SettingsDialog preferences(&frame,appearance,frame.shortcutCommands_);

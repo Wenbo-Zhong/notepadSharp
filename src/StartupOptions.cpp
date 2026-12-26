@@ -6,10 +6,11 @@ const char *startupHelpText() {
     return
         "notepadSharp [options] [files]\n\n"
         "--help                         显示本说明\n"
-        "-multiInst                     新实例（每次启动均创建独立进程）\n"
+        "-multiInst                     独立启动（Windows 默认复用同配置窗口，-nosession 也独立）\n"
         "-nosession                     不恢复、写回上次会话\n"
         "-ro                            以用户只读方式打开输入文件\n"
-        "-monitoringMode / -monitor      监视输入文件的磁盘变化\n"
+        "-monitor                       只监视命令行指定的文件\n"
+        "-monitoringMode                同时监视会话和后来打开的文件\n"
         "-fullReadOnly                  所有文档初始只读，可手动解除\n"
         "-fullReadOnlySavingForbidden    所有文档只读且禁止保存\n"
         "-export=functionList            导出 <文件名>.result.json 后退出\n"
@@ -21,7 +22,7 @@ const char *startupHelpText() {
         "-lLANGUAGE                      指定内置语言，如 -lcpp\n"
         "-udl=NAME                       指定已定义的自定义语言\n"
         "-xPOSITION -yPOSITION           窗口位置，可为负数\n"
-        "-r                             递归打开输入目录\n"
+        "-r                             递归打开目录或匹配通配符，如 *.cpp\n"
         "-openFoldersAsWorkspace         将目录作为工作区打开\n"
         "-openSession                    将输入文件作为会话载入\n"
         "-settingsDir=PATH               使用指定配置目录\n"
@@ -60,7 +61,7 @@ bool parseStartupOptions(const std::vector<std::string> &args,StartupOptions &op
             const std::map<std::string,bool *> flags = {
                 {"-multiInst",&parsed.multiInstance},{"-nosession",&parsed.noSession},{"-ro",&parsed.readOnly},
                 {"-monitor",&parsed.monitor},{"-notabbar",&parsed.hideTabbar},{"-alwaysOnTop",&parsed.alwaysOnTop},
-                {"-monitoringMode",&parsed.monitor},{"-fullReadOnly",&parsed.fullReadOnly},
+                {"-monitoringMode",&parsed.monitoringMode},{"-fullReadOnly",&parsed.fullReadOnly},
                 {"-fullReadOnlySavingForbidden",&parsed.savingForbidden},{"-export=functionList",&parsed.exportFunctionList},
                 {"-quickPrint",&parsed.quickPrint},
                 {"-r",&parsed.recursive},{"-openFoldersAsWorkspace",&parsed.foldersAsWorkspace},

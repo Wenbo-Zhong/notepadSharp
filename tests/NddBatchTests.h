@@ -1,6 +1,7 @@
 #pragma once
 #include "NddBatch.h"
 #include "NddBatchDialog.h"
+#include <wx/dnd.h>
 #include <wx/modalhook.h>
 #include <wx/dcmemory.h>
 #include <wx/dcclient.h>
@@ -160,13 +161,7 @@ inline void runNddBatchTests(const std::filesystem::path &temp) {
     require(frame.RunBatchRules({{"猫",""}},NddRulesDialog::Action::Find,count,error) &&
         frame.app_.searchResults().size() == 1,"batch find publishes navigable search results");
     auto *disk = frame.OpenDiskEditor((encoding/"text.txt").u8string(),false); require(disk,"open paged batch fixture");
-    auto wait = [&] {
-        const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(30);
-        while (disk->busy() && std::chrono::steady_clock::now() < deadline) {
-            wxYieldIfNeeded(); wxTheApp->ProcessPendingEvents(); std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        require(!disk->busy(),"paged batch task completes");
-    };
+    auto wait = [&] { awaitDiskEditorFrame(*disk); };
     wait();
     require(frame.RunBatchRules({{"中文","done"},{"done","end"}},NddRulesDialog::Action::Replace,count,error),
         "paged batch applies checked transformed snapshot");
@@ -198,8 +193,45 @@ inline void runNddBatchTests(const std::filesystem::path &temp) {
     NddDirectoryDialog rename(&frame,false,frame.BatchBlockedFiles(),frame.app_.settings());
     auto *directory = dynamic_cast<wxTextCtrl *>(wxWindow::FindWindowByName("ndd_directory",&rename));
     auto *value = dynamic_cast<wxTextCtrl *>(wxWindow::FindWindowByName("ndd_rename_value",&rename));
-    require(directory && value,"real directory form exposes directory and rule fields");
-    directory->SetValue(W(uiFiles.u8string())); value->SetValue("ui_");
-    rename.preview(); require(rename.plan().files.size() == 1 && rename.plan().files[0].ready,"directory window performs a real preview");
-    rename.execute(); require(read(uiFiles/"ui_a.txt") == "ui","directory window executes the reviewed operation");
+    auto *results = dynamic_cast<wxListCtrl *>(wxWindow::FindWindowByName("ndd_file_results",&rename));
+    auto *apply = wxWindow::FindWindowByName("ndd_execute",&rename);
+    require(directory && value && results && apply,"real directory form exposes directory and rule fields");
+    auto drop = [](wxWindow *window,const std::vector<fs::path> &paths) {
+        auto *target = dynamic_cast<wxFileDropTarget *>(window->GetDropTarget());
+        require(target && target->OnDragOver(0,0,wxDragMove) == wxDragCopy,"batch drop never moves the directory");
+        wxArrayString entries;
+        for (const auto &path : paths) entries.Add(W(path.u8string()));
+        return target->OnDropFiles(0,0,entries);
+    };
+    value->SetValue("ui_");
+    require(!drop(results,{uiFiles/"a.txt"}) && !drop(directory,{uiFiles,encoding}) &&
+        directory->GetValue().empty() && !apply->IsEnabled(),"reject files and ambiguous multi-directory drops");
+    require(drop(results,{uiFiles}) && directory->GetValue() == W(uiFiles.u8string()),"list accepts directory drops");
+    value->SetValue("new_"); wxTheApp->ProcessPendingEvents();
+    require(rename.plan().files.empty() && !apply->IsEnabled(),"editing rules invalidates a queued drop preview");
+    value->SetValue("ui_");
+    require(drop(directory,{uiFiles}),"directory input accepts drops");
+    wxTheApp->ProcessPendingEvents();
+    require(rename.plan().files.size() == 1 && rename.plan().files[0].ready && apply->IsEnabled() &&
+        rename.resultPath(-1).empty() && rename.resultPath(1).empty() &&
+        rename.resultPath(0) == fs::canonical(uiFiles/"a.txt").u8string() && !fs::exists(uiFiles/"ui_a.txt"),
+        "dropped directory only previews and reveal points to source until execution");
+    value->ChangeValue("other_"); rename.execute();
+    require(!apply->IsEnabled() && rename.resultPath(0).empty() && read(uiFiles/"a.txt") == "ui",
+        "silent input changes cannot apply or reveal a stale preview");
+    value->SetValue("ui_"); rename.preview(); rename.execute();
+    require(read(uiFiles/"ui_a.txt") == "ui" && rename.resultPath(0) == fs::canonical(uiFiles/"ui_a.txt").u8string(),
+        "successful rename reveals the actual target");
+    rename.preview(); write(uiFiles/"ui_ui_a.txt","conflict"); rename.execute();
+    require(!rename.plan().files.at(0).applied && rename.resultPath(0) == fs::canonical(uiFiles/"ui_a.txt").u8string(),
+        "failed rename still reveals the unchanged source");
+    const auto uiEncoding = root/fs::u8path("转码 目录"); fs::create_directories(uiEncoding);
+    write(uiEncoding/"bom.txt",bytes);
+    NddDirectoryDialog convert(&frame,true,frame.BatchBlockedFiles(),frame.app_.settings());
+    require(drop(&convert,{uiEncoding}),"encoding dialog accepts Unicode directory drops");
+    wxTheApp->ProcessPendingEvents();
+    const auto original = fs::canonical(uiEncoding/"bom.txt").u8string();
+    require(convert.resultPath(0) == original && read(uiEncoding/"bom.txt") == bytes,"drop previews without transcoding");
+    convert.execute();
+    require(convert.resultPath(0) == original && read(uiEncoding/"bom.txt") == "中文\n","transcoding keeps reveal path");
 }

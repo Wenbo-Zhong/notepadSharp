@@ -4,7 +4,8 @@
 
 NativeEditor::NativeEditor(wxWindow *parent,wxWindowID id) {
     static const bool registered = Scintilla_RegisterClasses(wxGetInstance()) != 0;
-    if (!registered || !CreateBase(parent,id,wxDefaultPosition,wxDefaultSize,wxBORDER_NONE|wxWANTS_CHARS) ||
+    if (!registered || !CreateControl(parent,id,wxDefaultPosition,wxDefaultSize,
+            wxBORDER_NONE|wxWANTS_CHARS,wxDefaultValidator,wxT("editor")) ||
         !MSWCreateControl(L"NotepadSharpScintilla",wxEmptyString,wxDefaultPosition,wxDefaultSize))
         throw std::runtime_error("无法创建原生编辑器。");
     native_ = GetHWND();

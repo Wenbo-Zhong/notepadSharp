@@ -6,6 +6,7 @@
 #include "NativeLanguages.h"
 #include "TextEncoding.h"
 #include "AtomicFile.h"
+#include "Scintilla.h"
 #include "ILexer.h"
 #include "Lexilla.h"
 #include <filesystem>
@@ -48,7 +49,9 @@ bool validateSettings(const EditorSettings &s) {
     const auto &column = s.columnEditor;
     std::string columnChecked,columnError;
     if (column.format < 0 || column.format > 4 || column.leading < 0 || column.leading > 2 ||
-        column.repeat < -1 || column.text.find_first_of("\r\n\0",0,3) != std::string::npos ||
+        column.repeat < -1 || column.prefix.size() > 1024 ||
+        column.prefix.find_first_of("\r\n\0",0,3) != std::string::npos ||
+        !TextEncoding::encode(column.prefix,"UTF-8",columnChecked,columnError) || column.text.find_first_of("\r\n\0",0,3) != std::string::npos ||
         column.text.size() > ResourceLimits::mib(s.resources.sessionMetadataMiB) ||
         !TextEncoding::encode(column.text,"UTF-8",columnChecked,columnError)) return false;
     std::set<int> hidden;
@@ -107,9 +110,8 @@ bool validateSettings(const EditorSettings &s) {
     if (s.fontFace.size() > 200 || s.fontSize < 6 || s.fontSize > 72 || s.fontWeight < 100 ||
         s.fontWeight > 800 || s.tabWidth < 1 || s.tabWidth > 256 || s.defaultEol < -1 ||
         s.defaultEol > 2 || s.zoom < -10 || s.zoom > 100 ||
-        (s.theme != "Light" && s.theme != "Dark" && s.theme != "Solarized") ||
         !TextEncoding::supported(s.defaultEncoding) || s.shortcuts.size() > 1024 ||
-        s.importedThemeName.size() > 200 || s.caretColour < -1 || s.caretColour > 0xFFFFFF ||
+        s.caretColour < -1 || s.caretColour > 0xFFFFFF ||
         s.selectionColour < -1 || s.selectionColour > 0xFFFFFF ||
         s.historyVersions < 1 || s.historyVersions > 100 || s.historyDays < 1 || s.historyDays > 3650 ||
         s.historyMiB < 64 || s.historyMiB > 4096 || !validateResourceLimits(s.resources))
@@ -213,6 +215,44 @@ bool validateSettings(const EditorSettings &s) {
     if (used > ResourceLimits::mib(s.resources.sessionMetadataMiB)) return false;
     return true;
 }
+// The legacy file format stores imported colours and extra lexer keywords together.
+// Keep the file layout, language keywords and independent display preferences.
+static void migrateLegacyAppearance(EditorSettings &s,bool imported) {
+    s.overrideForeground = s.overrideBackground = s.overrideFont = s.overrideFontSize = false;
+    s.overrideBold = s.overrideItalic = s.overrideUnderline = false;
+    s.shortcuts.erase(CmdRetiredAppearanceSlot);
+    s.commandTranslations.erase(CmdRetiredAppearanceSlot);
+    const auto retired = [](const auto &entry) { return entry.command == CmdRetiredAppearanceSlot; };
+    s.importedShortcuts.erase(std::remove_if(s.importedShortcuts.begin(),s.importedShortcuts.end(),retired),
+        s.importedShortcuts.end());
+    const auto cleanMenu = [&](auto &items,bool &custom) {
+        const auto end = std::remove_if(items.begin(),items.end(),retired);
+        if (end == items.end()) return;
+        items.erase(end,items.end());
+        if (std::none_of(items.begin(),items.end(),[](const auto &item) {
+            return item.command || item.message || !item.tool.empty();
+        })) custom = false;
+    };
+    cleanMenu(s.contextMenu,s.customContextMenu);
+    cleanMenu(s.tabContextMenu,s.customTabContextMenu);
+    if (imported) s.caretColour = s.selectionColour = -1;
+    for (auto &style : s.styles) {
+        if (!imported || style.lexer == "*" || style.keywords.empty()) continue;
+        style.foreground = style.background = -1;
+        style.colorStyle = 0;
+        style.fontName.clear();
+        style.fontSize = 0;
+        style.bold = style.italic = style.underline = false;
+        style.inheritFontStyle = true;
+    }
+    s.styles.erase(std::remove_if(s.styles.begin(),s.styles.end(),[imported](const LanguageStyle &style) {
+        if (style.lexer != "*") return imported && style.keywords.empty();
+        if (style.name == "EOL custom color" || style.name == "Non-printing characters custom color") return false;
+        return imported || style.name == "Global override" || style.name == "Default Style" ||
+            (style.name.empty() && style.style == STYLE_DEFAULT);
+    }),s.styles.end());
+}
+
 bool loadSettings(const std::string &path, EditorSettings &settings,bool *zoomSyncPresent) {
     std::error_code ec;
     const auto bytes = std::filesystem::file_size(std::filesystem::u8path(path), ec);
@@ -226,14 +266,17 @@ bool loadSettings(const std::string &path, EditorSettings &settings,bool *zoomSy
     std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
     std::string magic; std::getline(in, magic);
     EditorSettings s;
+    // Keep the legacy field positions on disk so existing profiles remain readable.
+    std::string oldPalette,oldImport;
     bool foundZoomSync = false;
     size_t count = 0;
     if ((magic != "NotepadSharpSettings1" && magic != "NotepadSharpSettings2" &&
          magic != "NotepadSharpSettings3" && magic != "NotepadSharpSettings4" && magic != "NotepadSharpSettings5") ||
-        !(in >> std::quoted(s.fontFace) >> std::quoted(s.theme) >> std::quoted(s.defaultEncoding)
+        !(in >> std::quoted(s.fontFace) >> std::quoted(oldPalette) >> std::quoted(s.defaultEncoding)
           >> s.fontSize >> s.fontWeight >> s.tabWidth >> s.defaultEol >> s.zoom >> s.italic >> s.useTabs
           >> s.restoreSession >> s.autoComplete >> s.wrap >> s.lineNumbers >> s.whitespace >> s.eolVisible
-          >> count) || count > bytes) return false;
+          >> count) || count > bytes ||
+          (oldPalette != "Light" && oldPalette != "Dark" && oldPalette != "Solarized")) return false;
     for (size_t i = 0; i < count; ++i) {
         LanguageStyle style;
         if (!(in >> std::quoted(style.lexer) >> style.style >> style.foreground >> style.background
@@ -255,7 +298,7 @@ bool loadSettings(const std::string &path, EditorSettings &settings,bool *zoomSy
     if (magic != "NotepadSharpSettings1" &&
         !(in >> s.backupOnSave >> s.recoveryVersions >> s.historyVersions >> s.historyDays >> s.historyMiB)) return false;
     if ((magic == "NotepadSharpSettings3" || magic == "NotepadSharpSettings4" || magic == "NotepadSharpSettings5") &&
-        !(in >> std::quoted(s.importedThemeName) >> s.caretColour >> s.selectionColour)) return false;
+        !(in >> std::quoted(oldImport) >> s.caretColour >> s.selectionColour)) return false;
     if (magic == "NotepadSharpSettings4" || magic == "NotepadSharpSettings5") {
         if (!(in >> count) || count < 31 || count > std::size(resourceLimitFields)) return false;
         std::set<std::string> seen;
@@ -472,11 +515,14 @@ bool loadSettings(const std::string &path, EditorSettings &settings,bool *zoomSy
         auto &column = s.columnEditor;
         if (!(in >> feature >> column.numbers >> std::quoted(column.text) >> column.initial >>
             column.increase >> column.repeat >> column.format >> column.leading) ||
-            feature != "ColumnEditor1") return false;
+            (feature != "ColumnEditor1" && feature != "ColumnEditor2")) return false;
+        if (feature == "ColumnEditor2" && !(in >> std::quoted(column.prefix))) return false;
         in >> std::ws;
     }
     if (!in.eof() || !validateSettings(s) ||
         bytes > ResourceLimits::mib(s.resources.sessionMetadataMiB+s.resources.themeMiB)*2+2*1024*1024) return false;
+    if (oldImport.size() > 200) return false;
+    migrateLegacyAppearance(s,!oldImport.empty());
     settings = std::move(s);
     if (zoomSyncPresent) *zoomSyncPresent = foundZoomSync;
     return true;
@@ -484,7 +530,7 @@ bool loadSettings(const std::string &path, EditorSettings &settings,bool *zoomSy
 bool serializeSettings(const EditorSettings &s,std::string &bytes) {
     if (!validateSettings(s)) return false;
     std::ostringstream out;
-    out << "NotepadSharpSettings5\n" << std::quoted(s.fontFace) << ' ' << std::quoted(s.theme) << ' '
+    out << "NotepadSharpSettings5\n" << std::quoted(s.fontFace) << ' ' << std::quoted("Light") << ' '
         << std::quoted(s.defaultEncoding) << ' ' << s.fontSize << ' ' << s.fontWeight << ' ' << s.tabWidth
         << ' ' << s.defaultEol << ' ' << s.zoom << ' ' << s.italic << ' ' << s.useTabs
         << ' ' << s.restoreSession << ' ' << s.autoComplete << ' ' << s.wrap << ' ' << s.lineNumbers
@@ -499,7 +545,7 @@ bool serializeSettings(const EditorSettings &s,std::string &bytes) {
     for (const auto &[id, shortcut] : s.shortcuts) out << id << ' ' << std::quoted(shortcut) << '\n';
     out << s.backupOnSave << ' ' << s.recoveryVersions << ' ' << s.historyVersions << ' '
         << s.historyDays << ' ' << s.historyMiB << '\n';
-    out << std::quoted(s.importedThemeName) << ' ' << s.caretColour << ' ' << s.selectionColour << '\n';
+    out << std::quoted("") << ' ' << s.caretColour << ' ' << s.selectionColour << '\n';
     out << std::size(resourceLimitFields) << '\n';
     for (const auto &field : resourceLimitFields)
         out << std::quoted(field.name) << ' ' << s.resources.*(field.member) << '\n';
@@ -585,9 +631,11 @@ bool serializeSettings(const EditorSettings &s,std::string &bytes) {
         }
     }
     const auto &column = s.columnEditor;
-    out << "ColumnEditor1 " << column.numbers << ' ' << std::quoted(column.text) << ' ' <<
+    out << (column.prefix.empty() ? "ColumnEditor1 " : "ColumnEditor2 ") << column.numbers << ' ' << std::quoted(column.text) << ' ' <<
         column.initial << ' ' << column.increase << ' ' << column.repeat << ' ' <<
-        column.format << ' ' << column.leading << '\n';
+        column.format << ' ' << column.leading;
+    if (!column.prefix.empty()) out << ' ' << std::quoted(column.prefix);
+    out << '\n';
     bytes = out.str(); return true;
 }
 bool saveSettings(const std::string &path,const EditorSettings &s) {

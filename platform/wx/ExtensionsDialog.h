@@ -26,7 +26,7 @@ class CustomLanguagesPanel final : public LanguagePanel {
     std::vector<CustomLanguage> languages_;
     wxListBox *list_;
     std::array<wxTextCtrl *,19> fields_{};
-    wxCheckBox *ignoreCase_,*darkTheme_;
+    wxCheckBox *ignoreCase_;
     EditorBridge *preview_;
     wxStaticText *status_;
     wxTimer editTimer_;
@@ -80,7 +80,6 @@ class CustomLanguagesPanel final : public LanguagePanel {
         l.foldClose = ExtensionUI::value(fields_[12]->GetValue());
         for (size_t i = 0; i < l.extraKeywords.size(); ++i) l.extraKeywords[i] = ExtensionUI::value(fields_[13+i]->GetValue());
         l.ignoreCase = ignoreCase_->GetValue();
-        l.darkModeTheme = darkTheme_->GetValue();
         std::istringstream in(ExtensionUI::value(fields_[9]->GetValue()));
         for (size_t i = 0; i < l.styleCount; ++i) {
             auto &colour = l.colours[i]; const auto previous = colour;
@@ -112,7 +111,6 @@ class CustomLanguagesPanel final : public LanguagePanel {
         fields_[12]->SetValue(wxString::FromUTF8(l.foldClose));
         for (size_t i = 0; i < l.extraKeywords.size(); ++i) fields_[13+i]->SetValue(wxString::FromUTF8(l.extraKeywords[i]));
         ignoreCase_->SetValue(l.ignoreCase);
-        darkTheme_->SetValue(l.darkModeTheme);
         std::ostringstream out;
         for (auto c : l.colours) {
             if (c == -1) out << "- "; else out << std::hex << std::setw(6) << std::setfill('0') << (((c&255)<<16)|(c&0xFF00)|((c>>16)&255)) << ' ';
@@ -191,7 +189,7 @@ public:
         auto *formPanel = new wxScrolledWindow(this,wxID_ANY);
         formPanel->SetScrollRate(0,FromDIP(12));
         list_ = new wxListBox(this,wxID_ANY,wxDefaultPosition,FromDIP(wxSize(170,-1))); body->Add(list_,0,wxEXPAND|wxALL,FromDIP(8));
-        const char *labels[] = {"名称","扩展名 / 完整文件名（foo bar CMakeLists.txt）","关键字","第二组关键字","运算符字符","行注释","块注释起始","块注释结束","引号字符","24 个 RGB 色值（- 为主题色）：基础 7 项、关键字 3–8、分隔符 2–8、行注释、三组折叠",
+        const char *labels[] = {"名称","扩展名 / 完整文件名（foo bar CMakeLists.txt）","关键字","第二组关键字","运算符字符","行注释","块注释起始","块注释结束","引号字符","24 个 RGB 色值（- 使用默认色）：基础 7 项、关键字 3–8、分隔符 2–8、行注释、三组折叠",
             "折叠起始（{ begin）","折叠中间（else）","折叠结束（} end）","第三组关键字","第四组关键字","第五组关键字","第六组关键字","第七组关键字","第八组关键字"};
         for (size_t i = 0; i < fields_.size(); ++i) {
             auto *caption = new wxStaticText(formPanel,wxID_ANY,wxString::FromUTF8(labels[i]));
@@ -207,8 +205,6 @@ public:
         }
         ignoreCase_ = new wxCheckBox(formPanel,wxID_ANY,"关键字忽略 ASCII 大小写"); form->Add(ignoreCase_,0,wxTOP,FromDIP(5));
         ignoreCase_->SetName("udl_ignore_case"); language_.label(ignoreCase_,"UserDefine",20012);
-        darkTheme_ = new wxCheckBox(formPanel,wxID_ANY,"深色主题语言（相同扩展名时优先用于深色主题）");
-        form->Add(darkTheme_,0,wxTOP,FromDIP(5));
         auto *advanced = new wxButton(formPanel,wxID_ANY,"高级规则 / 样式与嵌套");
         advanced->SetName("udl_advanced"); language_.attribute(advanced,"UserDefine/StylerDialog","title");
         form->Add(advanced,0,wxTOP,FromDIP(5));
@@ -326,7 +322,7 @@ public:
             dirty_ = true; message("正在编辑…"); editTimer_.StartOnce(250);
         };
         for (auto *field : fields_) field->Bind(wxEVT_TEXT,changed);
-        ignoreCase_->Bind(wxEVT_CHECKBOX,changed); darkTheme_->Bind(wxEVT_CHECKBOX,changed);
+        ignoreCase_->Bind(wxEVT_CHECKBOX,changed);
         Bind(wxEVT_TIMER,[this](wxTimerEvent &) { update(); },editTimer_.GetId());
         synchronize(true);
         ConfigureLanguage(app_.settings());

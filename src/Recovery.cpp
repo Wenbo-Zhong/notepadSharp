@@ -107,12 +107,12 @@ bool App::checkpointVersions(std::string &error) {
     }
     return store.prune(historyPolicy(),error);
 }
-bool App::writeDocumentFile(const std::string &path,const std::string &bytes,const Doc &doc,std::string &error) {
+bool App::writeDocumentFile(const std::string &path,const std::string &bytes,const Doc &doc,std::string &error,bool periodic) {
     std::error_code ec;
     const auto target = fs::u8path(path);
     const auto status = fs::symlink_status(target,ec);
     if (ec && ec != std::errc::no_such_file_or_directory) { error = ec.message(); return false; }
-    if (!fs::exists(status)) return writeFileAtomic(path,bytes,error);
+    if (!fs::exists(status)) return !periodic && writeFileAtomic(path,bytes,error);
     if (!fs::is_regular_file(status)) { error = "目标不是普通文件，未覆盖。"; return false; }
     bool readOnly = false;
     if (!fileReadOnly(path,readOnly,error)) return false;
@@ -120,6 +120,7 @@ bool App::writeDocumentFile(const std::string &path,const std::string &bytes,con
     std::string previous;
     if (!readFileBounded(path,static_cast<size_t>(ResourceLimits::mib(settings_.resources.ordinarySaveMiB)),previous,error))
         return false;
+    if (periodic && (!doc.savedDiskHashKnown || diskHash(previous) != doc.savedDiskHash)) return false;
     if (previous == bytes) return true;
     if (settings_.backupOnSave && settings_.backupMode) {
         std::string backup;

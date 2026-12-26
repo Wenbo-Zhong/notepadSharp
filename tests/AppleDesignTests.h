@@ -24,18 +24,19 @@ inline void runAppleDesignTests() {
     require(button->GetMinSize().y >= dialog.FromDIP(28) &&
         text->GetMinSize().y >= dialog.FromDIP(28),"interface controls retain comfortable desktop hit regions");
     const auto dimensions = button->GetMinSize();
-    auto dark = light; dark.theme = "Dark";
-    dialog.ApplyInterfaceText(dark); dialog.Layout();
-    require(dialog.GetBackgroundColour() == ApplePalette::current(&dark).surface &&
+    auto refreshed = light; refreshed.tabWidth = 7;
+    dialog.ApplyInterfaceText(refreshed); dialog.Layout();
+    require(dialog.GetBackgroundColour() == ApplePalette::current().surface &&
+        ApplePalette::current().dark == wxSystemSettings::GetAppearance().IsDark() &&
         text->GetValue() == "Retained query 中文😀" && choice->GetSelection() == 1 &&
         editor->send(SCI_GETANCHOR) == 2 && editor->send(SCI_GETCURRENTPOS) == 7 &&
         editor->send(SCI_STYLEGETBACK,STYLE_DEFAULT) == editorBackground &&
         button->GetMinSize() == dimensions,
         "appearance updates preserve input, choices, editor selection, syntax colours and control sizing");
     DialogFont font;
-    dark.dialogFontSize = 18; font.apply(&dialog,dark); dialog.ApplyInterfaceText(dark); dialog.Layout();
+    refreshed.dialogFontSize = 18; font.apply(&dialog,refreshed); dialog.ApplyInterfaceText(refreshed); dialog.Layout();
     require(text->GetFont().GetPointSize() == 18,"shared interface styling respects an explicit dialog font");
-    dark.dialogFontSize = 0; font.apply(&dialog,dark); dialog.ApplyInterfaceText(dark); dialog.Layout();
+    refreshed.dialogFontSize = 0; font.apply(&dialog,refreshed); dialog.ApplyInterfaceText(refreshed); dialog.Layout();
     require(text->GetFont().GetPointSize() >= 13,"clearing a dialog font restores readable system typography");
     SettingsDialog settings(&dialog,light,{});
     auto *book = dynamic_cast<wxBookCtrlBase *>(settings.FindWindow("settings_navigation"));
@@ -57,9 +58,9 @@ inline void runAppleDesignTests() {
         !book->GetPage(11)->IsShown(),"sidebar selection displays its settings page");
     book->SetSelection(book->GetPageCount()-1);
     auto before = settings.result();
-    settings.ApplyInterfaceText(dark); settings.Layout();
+    settings.ApplyInterfaceText(refreshed); settings.Layout();
     require(book->GetSelection() == int(book->GetPageCount()-1) &&
-        settings.result().fontSize == before.fontSize && settings.result().theme == before.theme,
+        settings.result().fontSize == before.fontSize && settings.result().tabWidth == before.tabWidth,
         "settings appearance refresh retains its selected category and unsaved preferences");
 #ifdef __APPLE__
     for (const auto &item : originalToolbar()) if (item.originalCommand) {

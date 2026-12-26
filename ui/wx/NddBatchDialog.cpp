@@ -3,6 +3,8 @@
 // Copyright cxasm and contributors; wxWidgets modifications by NotepadSharp contributors.
 #include "NddBatchDialog.h"
 #include "AtomicFile.h"
+#include "PlatformLaunch.h"
+#include <wx/dnd.h>
 using notepadsharp::wxui::W;
 using notepadsharp::wxui::U;
 
@@ -94,13 +96,40 @@ void NddRulesDialog::action(Action action) {
     status_->SetLabel(FormatText("操作完成，共 $COUNT$ 处匹配。",{{"$COUNT$",std::to_string(count)}}));
 }
 
+class NddDirectoryDialog::DirectoryDrop final : public wxFileDropTarget {
+    NddDirectoryDialog &dialog_;
+public:
+    explicit DirectoryDrop(NddDirectoryDialog &dialog) : dialog_(dialog) { SetDefaultAction(wxDragCopy); }
+    wxDragResult OnDragOver(wxCoord,wxCoord,wxDragResult effect) override {
+        return dialog_.busy_ || effect == wxDragNone ? wxDragNone : wxDragCopy;
+    }
+    wxDragResult OnData(wxCoord x,wxCoord y,wxDragResult) override {
+        // Only import the path, even when the drag source requests a move.
+        return wxFileDropTarget::OnData(x,y,wxDragCopy);
+    }
+    bool OnDropFiles(wxCoord,wxCoord,const wxArrayString &paths) override {
+        if (dialog_.busy_) return false;
+        dialog_.invalidate();
+        if (paths.size() != 1 || !wxDirExists(paths[0])) {
+            dialog_.status_->SetLabel(dialog_.Translate("请一次拖入一个有效目录。"));
+            return false;
+        }
+        dialog_.directory_->ChangeValue(paths[0]);
+        // Return from the native drop callback before opening the progress dialog.
+        dialog_.CallAfter([dialog = &dialog_,revision = dialog_.revision_] {
+            if (dialog->revision_ == revision) dialog->preview();
+        });
+        return true;
+    }
+};
+
 NddDirectoryDialog::NddDirectoryDialog(wxWindow *parent,bool encoding,NddBatch::Blocked blocked,const EditorSettings &settings)
     : LanguageDialog(parent,wxID_ANY,encoding ? "目录批量转码" : "目录批量重命名",
         wxDefaultPosition,wxSize(950,620),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER),
       encoding_(encoding),blocked_(std::move(blocked)) {
     SetName(encoding ? "ndd_encoding_dialog" : "ndd_rename_dialog");
     auto *root = new wxBoxSizer(wxVERTICAL),*dir = new wxBoxSizer(wxHORIZONTAL);
-    dir->Add(new wxStaticText(this,wxID_ANY,"目录"),0,wxALIGN_CENTER_VERTICAL|wxRIGHT,FromDIP(6));
+    dir->Add(new wxStaticText(this,wxID_ANY,"目录（可拖入预览）"),0,wxALIGN_CENTER_VERTICAL|wxRIGHT,FromDIP(6));
     directory_ = new wxTextCtrl(this,wxID_ANY); directory_->SetName("ndd_directory");
     dir->Add(directory_,1,wxEXPAND);
     auto *browse = new wxButton(this,wxID_ANY,"选择…"); dir->Add(browse,0,wxLEFT,FromDIP(6));
@@ -136,6 +165,10 @@ NddDirectoryDialog::NddDirectoryDialog(wxWindow *parent,bool encoding,NddBatch::
     root->Add(options,0,wxLEFT|wxRIGHT|wxBOTTOM|wxEXPAND,FromDIP(10));
     files_ = new wxListCtrl(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxLC_REPORT);
     files_->SetName("ndd_file_results");
+    SetDropTarget(new DirectoryDrop(*this));
+    directory_->SetDropTarget(new DirectoryDrop(*this));
+    files_->SetDropTarget(new DirectoryDrop(*this));
+    files_->Bind(wxEVT_LIST_ITEM_RIGHT_CLICK,[this](wxListEvent &event) { showResultMenu(event.GetIndex()); });
     files_->InsertColumn(0,"源文件",wxLIST_FORMAT_LEFT,300); files_->InsertColumn(1,encoding ? "源编码" : "目标文件",wxLIST_FORMAT_LEFT,240);
     files_->InsertColumn(2,"结果",wxLIST_FORMAT_LEFT,330); root->Add(files_,1,wxALL|wxEXPAND,FromDIP(10));
     auto *note = new wxStaticText(this,wxID_ANY,"先预览再执行；不覆盖同名目标，不处理已打开的文件。单文件最多 16 MiB，编码不确定时请指定源编码。");
@@ -148,12 +181,13 @@ NddDirectoryDialog::NddDirectoryDialog(wxWindow *parent,bool encoding,NddBatch::
     execute_->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { this->execute(); });
     buttons->Add(preview,0,wxRIGHT,FromDIP(8)); buttons->Add(execute_,0); buttons->AddStretchSpacer();
     buttons->Add(new wxButton(this,wxID_CANCEL,"关闭"),0); root->Add(buttons,0,wxALL|wxEXPAND,FromDIP(10));
-    auto invalidate = [this] { if (!busy_) { plan_ = {}; files_->DeleteAllItems(); execute_->Disable(); status_->SetLabel(Translate("设置已变化，请重新预览。")); } };
-    for (auto *text : {directory_,filters_,value_}) if (text) text->Bind(wxEVT_TEXT,[invalidate](wxCommandEvent &) { invalidate(); });
-    for (auto *choice : {operation_,source_,target_}) if (choice) choice->Bind(wxEVT_CHOICE,[invalidate](wxCommandEvent &) { invalidate(); });
-    recursive_->Bind(wxEVT_CHECKBOX,[invalidate](wxCommandEvent &) { invalidate(); });
+    auto changed = [this](wxCommandEvent &) { invalidate(); };
+    for (auto *text : {directory_,filters_,value_}) if (text) text->Bind(wxEVT_TEXT,changed);
+    for (auto *choice : {operation_,source_,target_}) if (choice) choice->Bind(wxEVT_CHOICE,changed);
+    recursive_->Bind(wxEVT_CHECKBOX,changed);
     Bind(wxEVT_CLOSE_WINDOW,[this](wxCloseEvent &event) { if (busy_) event.Veto(); else event.Skip(); });
     SetSizer(root); ApplyInterfaceText(settings); SetMinSize(FromDIP(wxSize(800,500))); CentreOnParent();
+    files_->SetToolTip(Translate("拖入目录预览，右键在文件管理器中定位文件。"));
 }
 NddBatch::Request NddDirectoryDialog::request() const {
     NddBatch::Request result; result.directory = U(directory_->GetValue()); result.filters = U(filters_->GetValue());
@@ -163,32 +197,66 @@ NddBatch::Request NddDirectoryDialog::request() const {
     if (encoding_ && source_->GetSelection() > 0) result.sourceEncoding = TextEncoding::choices().at(source_->GetSelection()-1);
     return result;
 }
-bool NddDirectoryDialog::work(const std::function<void(const NddBatch::Cancel &)> &run) {
-    if (busy_) return false;
-    busy_ = true; std::atomic<bool> done{false},cancel{false}; std::string failure;
+void NddDirectoryDialog::invalidate() {
+    ++revision_;
+    plan_ = {}; files_->DeleteAllItems(); execute_->Disable();
+    status_->SetLabel(Translate("设置已变化，请重新预览。"));
+}
+bool NddDirectoryDialog::matchesPreview() const {
+    const auto now = request();
+    return now.directory == previewInput_.directory && now.filters == previewInput_.filters &&
+        now.recursive == previewInput_.recursive && now.operation == previewInput_.operation &&
+        now.value == previewInput_.value && now.sourceEncoding == previewInput_.sourceEncoding;
+}
+std::string NddDirectoryDialog::resultPath(long row) const {
+    if (busy_ || row < 0 || static_cast<size_t>(row) >= plan_.files.size() || !matchesPreview()) return {};
+    const auto &file = plan_.files[row];
+    return !encoding_ && file.applied ? file.target : file.source;
+}
+void NddDirectoryDialog::showResultMenu(long row) {
+    const auto path = resultPath(row);
+    if (path.empty()) return;
+    const auto revision = revision_;
+    wxMenu menu;
+    const auto id = menu.Append(wxID_ANY,Translate("在文件管理器中定位文件"))->GetId();
+    if (files_->GetPopupMenuSelectionFromUser(menu) != id || revision != revision_ || path != resultPath(row)) return;
+    std::string error;
+    if (!wxFileExists(W(path))) status_->SetLabel(Translate("文件已移动或删除，请重新预览。"));
+    else if (!revealFilePath(path,error)) status_->SetLabel(W(error));
+}
+void NddDirectoryDialog::work(const std::function<void(NddBatch::Plan &,const NddBatch::Cancel &)> &run) {
+    busy_ = true;
+    execute_->Disable();
+    const auto revision = ++revision_;
+    // wxYield can dispatch edits. Keep the worker's plan private until it joins.
+    auto result = std::move(plan_);
+    std::atomic<bool> done{false},cancel{false};
     wxProgressDialog progress("目录批处理","正在处理，可取消…",100,this,wxPD_APP_MODAL|wxPD_CAN_ABORT|wxPD_ELAPSED_TIME);
     std::thread worker([&] {
-        try { run([&] { return cancel.load(); }); }
-        catch (const std::exception &e) { failure = e.what(); }
-        catch (...) { failure = "目录批处理失败。"; }
+        try { run(result,[&] { return cancel.load(); }); }
+        catch (const std::exception &e) { result.error = e.what(); }
+        catch (...) { result.error = "目录批处理失败。"; }
         done = true;
     });
     while (!done) {
-        if (!progress.Pulse()) cancel = true;
+        if (!progress.Pulse() || revision != revision_) cancel = true;
         wxYieldIfNeeded(); std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     worker.join(); busy_ = false;
-    if (!failure.empty()) plan_.error = failure;
-    return failure.empty();
+    if (revision != revision_ || !matchesPreview()) { invalidate(); return; }
+    plan_ = std::move(result);
+    display();
 }
 void NddDirectoryDialog::preview() {
     if (busy_) return;
-    const auto input = request();
-    work([&](const auto &cancel) { plan_ = NddBatch::preview(input,cancel,blocked_); }); display();
+    plan_ = {};
+    previewInput_ = request();
+    work([&](auto &result,const auto &cancel) { result = NddBatch::preview(previewInput_,cancel,blocked_); });
 }
 void NddDirectoryDialog::execute() {
-    if (busy_) return;
-    work([&](const auto &cancel) { NddBatch::execute(plan_,cancel,blocked_); }); display();
+    if (busy_ || !execute_->IsEnabled()) return;
+    if (!matchesPreview()) { invalidate(); return; }
+    work([&](auto &result,const auto &cancel) { NddBatch::execute(result,cancel,blocked_); });
 }
 void NddDirectoryDialog::display() {
     files_->DeleteAllItems(); size_t ready = 0,applied = 0;

@@ -136,7 +136,7 @@ inline void runInputPreferencesTests(const std::filesystem::path &temp) {
     disk->editor()->send(SCI_UNDO); awaitDiskEditorFrame(*disk);
     settings.blockControlCharacterInput = true; publish();
 #endif
-    auto far = disk->sessionState(false); auto &farView = far.views[0]; farView.details = true;
+    auto farState = disk->sessionState(false); auto &farView = farState.views[0]; farView.details = true;
     farView.begin = 0; farView.anchor = 1; farView.caret = 3; farView.wrap = SC_WRAP_NONE;
     auto &farSelection = farView.selections; farSelection = {};
     farSelection.mode = SC_SEL_RECTANGLE; farSelection.moveExtends = true;
@@ -144,7 +144,7 @@ inline void runInputPreferencesTests(const std::filesystem::path &temp) {
     for (uint64_t n = 0;n < 73;++n) farSelection.ranges.push_back({16+n*1001,18+n*1001});
     farSelection.rectangle = {1,farSelection.ranges.back().caret};
     farSelection.main = 0;
-    disk->restoreSession(far); awaitDiskEditorFrame(*disk);
+    disk->restoreSession(farState); awaitDiskEditorFrame(*disk);
     require(disk->globalSelections().ranges.back().caret > uint64_t(disk->editor()->send(SCI_GETLENGTH)),
         "restored rectangle includes actual source rows outside the loaded page");
     key(disk->editor(),WXK_LEFT); awaitDiskEditorFrame(*disk);
@@ -155,7 +155,7 @@ inline void runInputPreferencesTests(const std::filesystem::path &temp) {
         require(full.ranges[n].anchor == farSelection.ranges[n].anchor &&
             full.ranges[n].caret == farSelection.ranges[n].anchor,
             "every converted off-page caret moves in its own source row");
-    disk->restoreSession(far); awaitDiskEditorFrame(*disk); key(disk->editor(),WXK_ESCAPE); awaitDiskEditorFrame(*disk);
+    disk->restoreSession(farState); awaitDiskEditorFrame(*disk); key(disk->editor(),WXK_ESCAPE); awaitDiskEditorFrame(*disk);
     require(disk->globalSelections().ranges.size() == 1 && !disk->globalSelections().rectangular() &&
         disk->globalSelections().ranges[0].caret == 3,
         "Escape discards all off-page rectangle rows and preserves the global main caret");

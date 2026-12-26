@@ -28,8 +28,11 @@ bool safePath(const std::string &path,const std::string &root) {
     const auto p = fs::u8path(path).lexically_normal(),r = fs::u8path(root).lexically_normal();
     auto pi = p.begin();
     for (auto ri = r.begin();ri != r.end();++ri,++pi) if (pi == p.end() || *pi != *ri) return false;
-    std::error_code ec; fs::path current;
-    for (const auto &part : p) {
+    // Windows drive names such as D: alone describe a drive-relative path.
+    // Start at the full root, then check every actual directory and the file.
+    std::error_code ec; fs::path current = p.root_path();
+    if (!p.is_absolute() || !fs::is_directory(fs::symlink_status(current,ec)) || ec) return false;
+    for (const auto &part : p.relative_path()) {
         current /= part;
         const auto status = fs::symlink_status(current,ec);
         if (ec || fs::is_symlink(status)) return false;

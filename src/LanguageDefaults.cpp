@@ -17,21 +17,21 @@ std::vector<std::string> availableLexerNames() {
     std::sort(result.begin(),result.end()); return result;
 }
 
-std::vector<LanguageStyle> defaultLexerStyles(const std::string &lexer,bool dark) {
+std::vector<LanguageStyle> defaultLexerStyles(const std::string &lexer) {
     std::vector<LanguageStyle> result;
     for (const auto &info : lexerStyleChoices(lexer)) {
         std::string tags = info.tags + ' ' + info.name;
         for (auto &c : tags) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
         const auto has = [&](const char *s) { return tags.find(s) != std::string::npos; };
         LanguageStyle style; style.lexer = lexer; style.style = info.style;
-        style.foreground = dark ? 0xD8D8D8 : 0x202020;
-        if (has("comment")) style.foreground = dark ? 0x80B080 : 0x008000;
+        style.foreground = 0x202020;
+        if (has("comment")) style.foreground = 0x008000;
         else if (has("string") || has("character") || has("regex") || has("literal"))
-            style.foreground = dark ? 0x90C0E0 : 0x1515A0;
-        else if (has("number") || has("numeric")) style.foreground = dark ? 0xB0A0D0 : 0x800080;
+            style.foreground = 0x1515A0;
+        else if (has("number") || has("numeric")) style.foreground = 0x800080;
         else if (has("keyword") || has("reserved") || has("preprocessor") || has("tag") || has("heading")) {
-            style.foreground = dark ? 0xF0BA80 : 0xFF0000; style.bold = true;
-        } else if (has("error")) style.foreground = dark ? 0x8080FF : 0x0000C0;
+            style.foreground = 0xFF0000; style.bold = true;
+        } else if (has("error")) style.foreground = 0x0000C0;
         result.push_back(std::move(style));
     }
     return result;

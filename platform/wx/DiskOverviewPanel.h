@@ -14,7 +14,7 @@ public:
         Bind(wxEVT_LEFT_UP,[this](wxMouseEvent &e) { if (HasCapture()) ReleaseMouse(); move(e.GetY()); });
         Bind(wxEVT_MOUSE_CAPTURE_LOST,[](wxMouseCaptureLostEvent &) {});
     }
-    void setSource(std::shared_ptr<const DiskOverview> source) { source_ = std::move(source); raster_ = {}; Refresh(); }
+    void setSource(std::shared_ptr<const DiskOverview> source) { source_ = std::move(source); raster_ = wxBitmap{}; Refresh(); }
     const std::shared_ptr<const DiskOverview> &source() const { return source_; }
     void viewport(double first,double last) {
         if (first_ == first && last_ == last) return;

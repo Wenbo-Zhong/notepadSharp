@@ -160,7 +160,7 @@ inline void runUdlTests(const std::filesystem::path &temp) {
         host.text("one two"); host.sci(SCI_COLOURISE,0,-1);
         require(host.sci(SCI_STYLEGETFORE,2) == host.sci(SCI_STYLEGETFORE,STYLE_DEFAULT) &&
             host.sci(SCI_STYLEGETBACK,2) == host.sci(SCI_STYLEGETBACK,STYLE_DEFAULT),
-            "disabled UDL colorStyle inherits global theme rather than stored colors or UDL style zero");
+            "disabled UDL colorStyle inherits default editor colours");
         require(host.sci(SCI_STYLEGETFORE,0) == 0x563412 &&
             host.sci(SCI_STYLEGETSIZE,2) == host.sci(SCI_STYLEGETSIZE,STYLE_DEFAULT),
             "UDL style zero does not overwrite global default style or other token fonts");
@@ -204,18 +204,18 @@ inline void runUdlTests(const std::filesystem::path &temp) {
         require(app.setCustomLanguages(loaded),"restore transparent colors for actual preview");
         CustomLanguagesPanel previewDialog(host.parent,app);
         wxListBox *list = nullptr; EditorBridge *preview = nullptr;
-        for (auto *child : previewDialog.GetChildren()) {
+        for (auto *child : previewDialog.GetChildren())
             if (auto *box = dynamic_cast<wxListBox *>(child)) list = box;
-            if (auto *scroll = dynamic_cast<wxScrolledWindow *>(child))
-                for (auto *field : scroll->GetChildren()) if (auto *editor = dynamic_cast<EditorBridge *>(field)) preview = editor;
-        }
+        auto *keyword = previewDialog.FindWindowByName("udl_field_2",&previewDialog);
+        if (keyword) for (auto *field : keyword->GetParent()->GetChildren())
+            if (auto *editor = dynamic_cast<EditorBridge *>(field)) preview = editor;
         require(list && preview,"actual UDL preview and language picker are available");
         list->SetSelection(1); wxCommandEvent selection(wxEVT_LISTBOX,list->GetId()); selection.SetInt(1);
         list->GetEventHandler()->ProcessEvent(selection);
         require(preview->send(SCI_STYLEGETFORE,2) == host.sci(SCI_STYLEGETFORE,2) &&
             preview->send(SCI_STYLEGETBACK,2) == host.sci(SCI_STYLEGETBACK,2) &&
             preview->send(SCI_STYLEGETSIZE,2) == host.sci(SCI_STYLEGETSIZE,2),
-            "UDL preview uses the same global theme and color inheritance as the document");
+            "UDL preview uses the same default font and color inheritance as the document");
         auto invalid = loaded; invalid[0].colorStyle[2] = 4;
         require(!validateCustomLanguages(invalid),"unknown colorStyle bits cannot silently enter the language library");
         require(parseUdlXml(R"(<NotepadPlus><UserLang name="Absent"><Styles>
@@ -258,16 +258,13 @@ inline void runUdlTests(const std::filesystem::path &temp) {
             app.syntaxForDocument(app.activeDocument()).custom->keywords.empty() && app.syntaxForDocument(app.activeDocument()).custom->lineComment.empty() &&
             host.sci(SCI_GETSTYLEAT,9) == 0,"default UDL command selects empty ephemeral rules without opening a picker");
         CustomLanguagesPanel dialog(host.parent,app);
-        bool found = false;
-        for (auto *child : dialog.GetChildren()) if (auto *scroll = dynamic_cast<wxScrolledWindow *>(child)) {
-            std::vector<wxTextCtrl *> fields;
-            for (auto *field : scroll->GetChildren()) if (auto *text = dynamic_cast<wxTextCtrl *>(field)) fields.push_back(text);
-            if (fields.size() == 19) {
-                found = !fields[0]->IsEnabled() && !fields[1]->IsEnabled();
-                fields[2]->SetValue("template");
-            }
-        }
-        require(dialog.flush() && found && app.customLanguages().empty(),
+        auto *name = dialog.FindWindowByName("udl_field_0",&dialog);
+        auto *extensions = dialog.FindWindowByName("udl_field_1",&dialog);
+        auto *keywords = dynamic_cast<wxTextCtrl *>(dialog.FindWindowByName("udl_field_2",&dialog));
+        require(name && !name->IsEnabled() && extensions && !extensions->IsEnabled() && keywords,
+            "template editor exposes locked identity fields and an editable keyword list");
+        keywords->SetValue("template");
+        require(dialog.flush() && app.customLanguages().empty(),
             "actual UDL panel edits its first template without persisting a fake example language");
         host.sci(SCI_COLOURISE,0,-1);
         require(host.sci(SCI_GETSTYLEAT,0) == 2,"edited template immediately updates the selected ordinary document");
@@ -581,9 +578,10 @@ inline void runUdlTests(const std::filesystem::path &temp) {
                 "startup reads default and individual original UDL files");
             require(app.chooseCustomLanguage(light.name),"select original directory language");
             host.text("first"); app.checkpoint();
-            auto settings = app.settings(); settings.theme = "Dark";
-            require(app.setSettings(settings) && app.syntaxForPath("a.theme").custom->name == dark.name,
-                "application automatic UDL follows theme setting");
+            const auto automatic = app.syntaxForPath("a.theme").custom;
+            const auto explicitVariant = app.syntaxForPath("a.theme",-1,dark.name).custom;
+            require(automatic && automatic->name == light.name && explicitVariant && explicitVariant->name == dark.name,
+                "automatic UDL uses the light variant while explicit legacy language choices still work");
             auto next = app.customLanguages();
             next[1].name = "Renamed Dark"; next[1].keywords = "updated";
             CustomLanguage created; created.name = "Created"; created.extensions = "created"; next.push_back(created);

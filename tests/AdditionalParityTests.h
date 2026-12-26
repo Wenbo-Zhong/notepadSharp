@@ -78,7 +78,8 @@ inline void runAdditionalParityTests(const std::filesystem::path &temp) {
     const auto wait = [](const auto &ready) {
         const auto end = std::chrono::steady_clock::now()+std::chrono::seconds(30);
         while (!ready() && std::chrono::steady_clock::now() < end) {
-            wxYieldIfNeeded(); wxTheApp->ProcessPendingEvents();
+            // The synchronous runner has no outer event loop for deferred window destruction.
+            wxYieldIfNeeded(); wxTheApp->ProcessPendingEvents(); wxTheApp->ProcessIdle();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         require(ready(),"four-gap asynchronous operation completes");
@@ -135,9 +136,13 @@ inline void runAdditionalParityTests(const std::filesystem::path &temp) {
         const auto paged = root/"project-close-paged.txt";
         require(writeFileAtomic(paged.u8string(),"source\n",error),"write project close paged fixture");
         auto *disk = window->OpenDiskEditor(paged.u8string(),false); require(disk,"open project close paged fixture");
-        wait([&] { return !disk->busy(); });
+        awaitDiskEditorFrame(*disk);
         disk->views()->activeView()->send(SCI_APPENDTEXT,5,reinterpret_cast<intptr_t>("draft"));
-        hook.projectQuestions = 0; window->Close(); wait([&] { return !window->preparingClose_; });
+        hook.projectQuestions = 0; window->Close();
+        wait([&] {
+            if (window && window->preparingClose_) disk->poll();
+            return !window || !window->preparingClose_;
+        });
         require(window && disk->hasUnsavedChanges() && window->projectPanels_[0]->dirty() &&
             !window->discardProjectOnClose_[0],"paged document cancellation retains all project drafts");
         window->finishSessionReplacement({});
@@ -194,8 +199,13 @@ inline void runAdditionalParityTests(const std::filesystem::path &temp) {
         setup(*stateFailed);
         const auto protectedState = root/"protected-window.ini";
         require(writeFileAtomic(protectedState.u8string(),"[window]\n",error),"write protected close settings");
-        fs::remove(fs::u8path(stateFailed->WindowSettingsPath()));
-        fs::create_symlink(protectedState,fs::u8path(stateFailed->WindowSettingsPath()));
+        const auto settingsPath = fs::u8path(stateFailed->WindowSettingsPath());
+        fs::remove(settingsPath);
+        std::error_code linkError;
+        fs::create_symlink(protectedState,settingsPath,linkError);
+        // MinGW can report ENOSYS, and Windows may not allow symlink creation.
+        // In either case a directory at the target also blocks atomic publication.
+        if (linkError) require(fs::create_directory(settingsPath),"block publishing window settings");
         stateFailed->Close(); wait([&] { return !stateFailed->preparingClose_; });
         require(stateFailed && stateFailed->projectPanels_[0]->dirty() && !stateFailed->discardProjectOnClose_[0] &&
             fs::exists(fs::u8path(stateFailed->ProjectSettingsPath(0))),

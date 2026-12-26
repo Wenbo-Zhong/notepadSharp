@@ -109,10 +109,18 @@ inline void runFunctionRuleStoreTests(const fs::path &root) {
     write(mapPath,R"XML(<NotepadPlus><functionList><associationMap>
         <association langID="59" id="fortran77.xml"/></associationMap></functionList></NotepadPlus>)XML");
     require(readFileBounded((store/"overrideMap.xml").u8string(),1024*1024,retained,error),error);
+    const auto malformed = source/"fortran77.xml";
+    write(malformed,R"XML(<NotepadPlus><functionList><parser id="invalid" commentExpr="(?m-s:(?:!|^[Cc*].*$)">
+        <function mainExpr="foo"/></parser></functionList></NotepadPlus>)XML");
     require(!importFunctionAssociations(mapPath.u8string(),store.u8string(),true,error) && !error.empty(),
-        "invalid pinned Fortran77 reference rejects import without silent rule replacement");
+        "invalid user-supplied Fortran77 regex is not repaired or replaced by the bundled rule");
     require(readFileBounded((store/"overrideMap.xml").u8string(),1024*1024,after,error) && after == retained,
         "invalid mapped regex leaves previous mapping intact");
+    fs::remove(malformed);
+    require(importFunctionAssociations(mapPath.u8string(),store.u8string(),true,error),error);
+    require(loadConfiguredFunctionParser(store.u8string(),"f77",parser,error) && parser,
+        "the bundled Fortran77 rule is usable from overrideMap");
+    require(readFileBounded((store/"overrideMap.xml").u8string(),1024*1024,retained,error),error);
     const auto blocked = root/"function-map-blocked";
     fs::create_directories(blocked/"overrideMap.xml");
     write(mapPath,originalMap);

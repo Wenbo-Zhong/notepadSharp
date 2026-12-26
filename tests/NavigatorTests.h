@@ -13,8 +13,7 @@ inline void runNavigatorTests(const fs::path &root) {
         for (const auto &language : languages) {
             FunctionParser parser;
             const bool loaded = parseFunctionParser(bundledFunctionRule(language),parser,error);
-            require(loaded == (language != "fortran77"),language+": "+error);
-            if (!loaded) require(!error.empty(),"invalid upstream Fortran77 rule explicitly reports its unmatched parenthesis");
+            require(loaded,language+": "+error);
         }
         require(bundledFunctionRule("go").empty() && bundledFunctionRule("props") == bundledFunctionRule("ini") &&
             bundledFunctionRule("udl:KRL") == bundledFunctionRule("krl"),"original defaults and UDL associations");

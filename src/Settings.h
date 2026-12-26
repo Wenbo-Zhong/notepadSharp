@@ -66,13 +66,12 @@ std::vector<std::string> availableLexerNames();
 std::vector<std::string> lexerKeywordDefaults(const std::string &lexer,const std::string &language = {},
     const struct EditorSettings *settings = nullptr);
 std::string languageSubstyleKeywords(const std::string &language,int group,const struct EditorSettings &settings);
-std::vector<LanguageStyle> defaultLexerStyles(const std::string &lexer, bool dark);
+std::vector<LanguageStyle> defaultLexerStyles(const std::string &lexer);
 struct EditorSettings {
     ResourceLimits resources;
     CompletionSettings completion;
     ColumnEditorSettings columnEditor;
-    std::string fontFace, theme = "Light", defaultEncoding = "UTF-8";
-    std::string importedThemeName;
+    std::string fontFace, defaultEncoding = "UTF-8";
     int caretColour = -1, selectionColour = -1;
     int fontSize = 12, fontWeight = 400, tabWidth = 4, defaultEol = -1, zoom = 0;
     int zoom2 = 0;
@@ -146,7 +145,7 @@ struct EditorSettings {
     std::map<std::string,std::string> submenuTranslations;
     std::map<std::string,DialogTranslation> dialogTranslations;
     bool tabVertical = false, tabMultiLine = false, tabReduced = false, tabInactiveButtons = true;
-    bool tabPinButton = false, tabOnlyPinnedButton = false;
+    bool tabPinButton = false, tabOnlyPinnedButton = false, docPeekOnTab = false;
     bool saveAllConfirm = true, quitOnEmpty = false;
     int tabCompactLength = 0;
     bool customTabContextMenu = false;
@@ -179,6 +178,7 @@ inline constexpr BooleanPreference extendedBooleans[] = {
     {"tabVertical",&EditorSettings::tabVertical},{"tabMultiLine",&EditorSettings::tabMultiLine},
     {"tabReduced",&EditorSettings::tabReduced},{"tabInactiveButtons",&EditorSettings::tabInactiveButtons},
     {"tabPinButton",&EditorSettings::tabPinButton},{"tabOnlyPinnedButton",&EditorSettings::tabOnlyPinnedButton},
+    {"docPeekOnTab",&EditorSettings::docPeekOnTab},
     {"customTabContextMenu",&EditorSettings::customTabContextMenu},
     {"documentExtColumn",&EditorSettings::documentExtColumn},{"documentPathColumn",&EditorSettings::documentPathColumn},
     {"functionSort",&EditorSettings::functionSort},
@@ -232,6 +232,3 @@ bool validateSettings(const EditorSettings &settings);
 bool loadSettings(const std::string &path, EditorSettings &settings,bool *zoomSyncPresent = nullptr);
 bool saveSettings(const std::string &path, const EditorSettings &settings);
 bool serializeSettings(const EditorSettings &settings,std::string &bytes);
-// Import accepts native theme XML and Notepad++ stylers XML; only visual settings change.
-bool importTheme(const std::string &path, EditorSettings &settings, std::string &error);
-bool exportTheme(const std::string &path, const EditorSettings &settings, std::string &error);

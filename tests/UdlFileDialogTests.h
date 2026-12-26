@@ -126,15 +126,16 @@ inline void runUdlFileDialogTests(const std::filesystem::path &temp) {
     app.onCommand(CmdNew);
     require(app.chooseCustomLanguage(third.name),"select the same manual language in a second open document");
     const auto secondDocument=app.activeDocument();
-    const auto state=root/"state",retainedState=root/"retained-state";
-    fs::rename(state,retainedState);
+    // Keep the live state lock in place on Windows. A regular file cannot be used as a state directory.
+    const auto state=root/"blocked-state";
+    host.configPath = state.u8string();
     require(writeFileAtomic(state.u8string(),"blocked state directory",error),"make language publication fail without changing definitions");
     name->SetValue("Failed rename");
     require(!panel.flush() && app.customLanguages()[4].name==third.name &&
         app.syntaxForDocument(firstDocument).custom->name==third.name &&
         app.syntaxForDocument(secondDocument).custom->name==third.name,
         "failed UDL rename publication preserves every open document's manual language and the installed library");
-    fs::remove(state); fs::rename(retainedState,state);
+    host.configPath = (root/"state").u8string(); fs::remove(state);
     name->SetValue("Renamed duplicate");
     require(panel.flush() && app.syntaxForDocument(app.activeDocument()).custom &&
         app.syntaxForDocument(firstDocument).custom->name=="Renamed duplicate" &&
@@ -163,7 +164,7 @@ inline void runUdlFileDialogTests(const std::filesystem::path &temp) {
         app.syntaxForDocument(firstDocument).custom->name==fourth.name &&
         app.syntaxForDocument(secondDocument).custom->name==fourth.name,
         "declining the actual translated UDL removal preserves the selected definition and all manual document languages");
-    fs::rename(state,retainedState);
+    host.configPath = state.u8string();
     require(writeFileAtomic(state.u8string(),"blocked state directory",error),"block deletion publication without modifying the library");
     hook.expect({},"UDLRemoveCurrentLang",wxID_OK,wxID_YES); click("删除");
     require(hook.messages==1 && hook.translated && app.customLanguageRevision()==revision &&
@@ -171,7 +172,7 @@ inline void runUdlFileDialogTests(const std::filesystem::path &temp) {
         app.syntaxForDocument(firstDocument).custom->name==fourth.name &&
         app.syntaxForDocument(secondDocument).custom->name==fourth.name,
         "failed confirmed UDL deletion preserves the selected definition and every manual reference");
-    fs::remove(state); fs::rename(retainedState,state);
+    host.configPath = (root/"state").u8string(); fs::remove(state);
     hook.expect({},"UDLRemoveCurrentLang",wxID_OK,wxID_YES); click("删除");
     const auto isTemplate=[&](int document) {
         const auto syntax=app.syntaxForDocument(document);

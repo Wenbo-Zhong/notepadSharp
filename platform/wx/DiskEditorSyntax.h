@@ -133,7 +133,7 @@ inline void DiskEditorFrame::themeSyntax() {
     },syntaxConfiguration_);
     else {
         editor_->send(SCI_STYLECLEARALL);
-        for (const auto &style : defaultLexerStyles(syntaxConfiguration_.lexer,false)) {
+        for (const auto &style : defaultLexerStyles(syntaxConfiguration_.lexer)) {
             editor_->send(SCI_STYLESETFORE,style.style,style.foreground);
             editor_->send(SCI_STYLESETBOLD,style.style,style.bold);
         }

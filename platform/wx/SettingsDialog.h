@@ -70,37 +70,6 @@ public:
             control->SetName(std::get<1>(entry)); add(std::get<0>(entry),control);
             extraTexts_.push_back({control,std::get<2>(entry)});
         }
-        theme_ = new wxChoice(general, wxID_ANY);
-        for (const auto &name : {"Light", "Dark", "Solarized"}) theme_->Append(name);
-        theme_->SetStringSelection(wxString::FromUTF8(settings.theme));
-        add("主题", theme_);
-        auto *themeButtons = new wxPanel(general);
-        auto *themeSizer = new wxBoxSizer(wxHORIZONTAL);
-        auto *import = new wxButton(themeButtons,wxID_ANY,"导入 XML..."), *exportButton = new wxButton(themeButtons,wxID_ANY,"导出主题...");
-        themeSizer->Add(import); themeSizer->Add(exportButton,0,wxLEFT,8); themeButtons->SetSizer(themeSizer);
-        add("主题交换",themeButtons);
-        import->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
-            wxFileDialog d(this,"导入主题",{},"","XML 主题|*.xml;*.nstheme",wxFD_OPEN|wxFD_FILE_MUST_EXIST);
-            if (d.ShowModal() != wxID_OK) return;
-            auto candidate = result(); std::string error;
-            if (!importTheme(std::string(d.GetPath().utf8_string()),candidate,error)) {
-                showInterfaceMessage(this,wxString::FromUTF8(error),"主题",wxOK|wxICON_ERROR); return;
-            }
-            settings_ = std::move(candidate); theme_->SetStringSelection(wxString::FromUTF8(settings_.theme)); renderStyles();
-        });
-        exportButton->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) {
-            wxFileDialog d(this,"导出主题",{},"theme.xml","XML 主题|*.xml",wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
-            if (d.ShowModal() != wxID_OK) return;
-            std::string error;
-            if (!exportTheme(std::string(d.GetPath().utf8_string()),result(),error))
-                showInterfaceMessage(this,wxString::FromUTF8(error),"主题",wxOK|wxICON_ERROR);
-        });
-        theme_->Bind(wxEVT_CHOICE,[this](wxCommandEvent &) {
-            settings_.importedThemeName.clear(); settings_.caretColour = settings_.selectionColour = -1;
-            settings_.styles.erase(std::remove_if(settings_.styles.begin(),settings_.styles.end(),
-                [](const LanguageStyle &s) { return s.lexer == "*"; }),settings_.styles.end());
-            renderStyles();
-        });
         indent_ = new wxSpinCtrl(general, wxID_ANY); indent_->SetRange(1,256); indent_->SetValue(settings.tabWidth);
         add("缩进 / TAB 宽度", indent_);
         tabs_ = new wxCheckBox(general, wxID_ANY, "使用 TAB 缩进");
@@ -409,6 +378,7 @@ public:
             {"关闭最后一个标签后退出","tab_quit_on_empty",&EditorSettings::quitOnEmpty},
             {"全部保存前显示确认","save_all_confirm",&EditorSettings::saveAllConfirm},
             {"标签自动排列为多行","tab_multiline",&EditorSettings::tabMultiLine},
+            {"悬停在非活动标签上时预览文档","doc_peek_on_tab",&EditorSettings::docPeekOnTab},
             {"缩小标签字体与高度","tab_reduced",&EditorSettings::tabReduced},
             {"非活动标签也显示按钮","tab_inactive_buttons",&EditorSettings::tabInactiveButtons},
             {"显示固定按钮","tab_pin_button",&EditorSettings::tabPinButton},
@@ -553,20 +523,8 @@ public:
         auto *styles = new wxScrolledWindow(notebook); styles->SetScrollRate(0,12);
         auto *styleSizer = new wxBoxSizer(wxVERTICAL);
         styleList_ = new wxListBox(styles, wxID_ANY);
+        styleList_->SetName("language_style_rows");
         styleSizer->Add(new wxStaticText(styles, wxID_ANY, "为不同语言的关键字、注释和字符串设置独立外观。"), 0, wxALL, 10);
-        styleSizer->Add(new wxStaticText(styles,wxID_ANY,"全局覆盖：在下方选择 * → Global override 编辑覆盖值，再勾选要覆盖的属性。"),0,wxALL,10);
-        for (const auto &entry : {std::tuple<const char *,const char *,bool EditorSettings::*>{
-            "覆盖文字颜色","override_foreground",&EditorSettings::overrideForeground},
-            {"覆盖背景颜色","override_background",&EditorSettings::overrideBackground},
-            {"覆盖字体","override_font",&EditorSettings::overrideFont},
-            {"覆盖字号","override_font_size",&EditorSettings::overrideFontSize},
-            {"覆盖粗体","override_bold",&EditorSettings::overrideBold},
-            {"覆盖斜体","override_italic",&EditorSettings::overrideItalic},
-            {"覆盖下划线","override_underline",&EditorSettings::overrideUnderline}}) {
-            auto *control = new wxCheckBox(styles,wxID_ANY,std::get<0>(entry));
-            control->SetName(std::get<1>(entry)); control->SetValue(settings.*std::get<2>(entry));
-            styleSizer->Add(control,0,wxLEFT|wxRIGHT|wxBOTTOM,10); viewChecks_.push_back({control,std::get<2>(entry)});
-        }
         styleSizer->Add(styleList_, 1, wxEXPAND | wxLEFT | wxRIGHT, 10);
         auto *styleGrid = new wxFlexGridSizer(2, 8, 10); styleGrid->AddGrowableCol(1);
         auto styleAdd = [&](const wxString &label, wxWindow *control) {
@@ -576,7 +534,7 @@ public:
         };
         lexer_ = new wxChoice(styles, wxID_ANY);
         for (const auto &name : availableLexerNames()) lexer_->Append(wxString::FromUTF8(name));
-        for (const auto &name : {"*","c","java","cs","javascript.js","typescript","html","php","ini","fortran_free"})
+        for (const auto &name : {"c","java","cs","javascript.js","typescript","html","php","ini","fortran_free"})
             if (lexer_->FindString(name) == wxNOT_FOUND) lexer_->Append(name);
         lexer_->SetStringSelection("python"); styleAdd("语言", lexer_);
         styleNumber_ = new wxChoice(styles, wxID_ANY); renderStyleChoices(); styleAdd("文本类型", styleNumber_);
@@ -597,6 +555,7 @@ public:
         styleSizer->Add(styleGrid, 0, wxEXPAND | wxALL, 10);
         auto *styleButtons = new wxBoxSizer(wxHORIZONTAL);
         auto *update = new wxButton(styles, wxID_ANY, "添加 / 更新"), *remove = new wxButton(styles, wxID_ANY, "删除所选");
+        remove->SetName("language_style_remove");
         styleButtons->Add(update); styleButtons->Add(remove, 0, wxLEFT, 8);
         styleSizer->Add(styleButtons, 0, wxALL, 10); styles->SetSizer(styleSizer);
         notebook->AddPage(styles, "语言样式");
@@ -606,7 +565,7 @@ public:
             if (name.empty() || styleNumber_->GetSelection() < 0) return;
             LanguageStyle value{std::string(name.utf8_string()),styleChoices_.at(styleNumber_->GetSelection()).style,colour(fore_->GetColour()),
                 customBack_->GetValue() ? colour(back_->GetColour()) : -1,bold_->GetValue(),italic_->GetValue()};
-            value.language = value.lexer == "*" ? "" : value.lexer;
+            value.language = value.lexer;
             value.lexer = themeLexerForLanguage(value.lexer);
             value.name = styleChoices_.at(styleNumber_->GetSelection()).name;
             value.fontName = std::string(styleFont_->GetValue().utf8_string()); value.fontSize = styleSize_->GetValue();
@@ -614,26 +573,31 @@ public:
             value.colorStyle = (customFore_->GetValue() ? 1 : 0)|(customBack_->GetValue() ? 2 : 0);
             value.keywords = std::string(styleKeywords_->GetValue().utf8_string()); value.keywordClass = styleKeywordClass_->GetValue();
             auto it = std::find_if(settings_.styles.begin(),settings_.styles.end(),[&](const auto &s) {
-                return s.lexer==value.lexer && s.language==value.language && s.style==value.style &&
-                    (s.lexer != "*" || s.name == value.name); });
+                return (s.language.empty() ? s.lexer : s.language) == value.language && s.style == value.style;
+            });
             if (it == settings_.styles.end()) settings_.styles.push_back(value); else *it = value;
             renderStyles();
         });
         remove->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) {
             const auto index = styleList_->GetSelection();
-            if (index >= 0) { settings_.styles.erase(settings_.styles.begin()+index); renderStyles(); }
+            if (index >= 0 && size_t(index) < styleRows_.size()) {
+                settings_.styles.erase(settings_.styles.begin()+styleRows_[index]);
+                renderStyles();
+            }
         });
         styleList_->Bind(wxEVT_LISTBOX, [this](wxCommandEvent &e) {
-            const auto &s = settings_.styles.at(e.GetSelection());
+            const auto index = e.GetSelection();
+            if (index < 0 || size_t(index) >= styleRows_.size()) return;
+            const auto &s = settings_.styles.at(styleRows_[index]);
             const auto language = s.language.empty() ? s.lexer : s.language;
             if (lexer_->FindString(wxString::FromUTF8(language)) == wxNOT_FOUND) lexer_->Append(wxString::FromUTF8(language));
             lexer_->SetStringSelection(wxString::FromUTF8(language)); renderStyleChoices();
-            if (s.lexer == "*" && std::none_of(styleChoices_.begin(),styleChoices_.end(),[&](const auto &c) {
-                return c.style == s.style && c.name == s.name; })) {
-                styleChoices_.push_back({s.style,s.name,""}); styleNumber_->Append(wxString::FromUTF8(s.name));
-            }
-            for (size_t i = 0; i < styleChoices_.size(); ++i) if (styleChoices_[i].style == s.style &&
-                (s.lexer != "*" || styleChoices_[i].name == s.name)) styleNumber_->SetSelection(static_cast<int>(i));
+            const auto choice = std::find_if(styleChoices_.begin(),styleChoices_.end(),
+                [&](const auto &c) { return c.style == s.style; });
+            if (choice == styleChoices_.end()) {
+                styleChoices_.push_back({s.style,s.name,""});
+                styleNumber_->SetSelection(styleNumber_->Append(wxString::FromUTF8(s.name)));
+            } else styleNumber_->SetSelection(static_cast<int>(choice-styleChoices_.begin()));
             fore_->SetColour(colour(s.foreground)); customBack_->SetValue(s.background >= 0);
             if (s.background >= 0) back_->SetColour(colour(s.background));
             bold_->SetValue(s.bold); italic_->SetValue(s.italic);
@@ -748,7 +712,7 @@ public:
         const auto font = font_->GetSelectedFont();
         s.fontFace = std::string(font.GetFaceName().utf8_string()); s.fontSize = font.GetPointSize();
         s.fontWeight = std::clamp(font.GetNumericWeight(),100,800); s.italic = font.GetStyle() != wxFONTSTYLE_NORMAL;
-        s.theme = std::string(theme_->GetStringSelection().utf8_string()); s.tabWidth = indent_->GetValue();
+        s.tabWidth = indent_->GetValue();
         s.useTabs = tabs_->GetValue(); s.defaultEol = eol_->GetSelection()-1;
         s.defaultEncoding = std::string(encoding_->GetStringSelection().utf8_string()); s.restoreSession = restore_->GetValue();
         s.defaultLanguage = defaultLanguage_->GetSelection(); s.maintainIndent = maintainIndent_->GetSelection();
@@ -832,7 +796,7 @@ private:
             if (id >= 0) dialogLanguage_.label(check.first,"Preference/AutoCompletion",id);
         }
         const std::tuple<bool EditorSettings::*,const char *,int> checks[] = {
-            {&EditorSettings::shortTitleBar,"MISC",6331},
+            {&EditorSettings::shortTitleBar,"MISC",6331},{&EditorSettings::docPeekOnTab,"MISC",6345},
             {&EditorSettings::keepSessionAbsentFileEntries,"Backup",6825},
             {&EditorSettings::snapshotMode,"Backup",6818},
             {&EditorSettings::fileAutoReload,"MISC",6313},{&EditorSettings::fileReloadGoEnd,"MISC",6325},
@@ -966,7 +930,7 @@ private:
     std::vector<wxCheckBox *> pairChecks_;
     std::vector<std::pair<wxTextCtrl *,wxTextCtrl *>> customPairs_;
     wxFontPickerCtrl *font_;
-    wxChoice *theme_, *eol_, *encoding_;
+    wxChoice *eol_, *encoding_;
     wxSpinCtrl *indent_;
     wxSpinCtrl *versions_, *days_, *historyMiB_;
     wxCheckBox *backup_, *recovery_;
@@ -983,12 +947,19 @@ private:
     wxStaticText *keyStatus_ = nullptr;
     wxColourPickerCtrl *fore_, *back_;
     std::vector<LexerStyleInfo> styleChoices_;
+    std::vector<size_t> styleRows_;
     static int colour(const wxColour &c) { return c.Red() | (c.Green()<<8) | (c.Blue()<<16); }
     static wxColour colour(int c) { return wxColour(c&255,(c>>8)&255,(c>>16)&255); }
     void renderStyles() {
         styleList_->Clear();
-        for (const auto &s : settings_.styles) styleList_->Append(wxString::FromUTF8(s.language.empty() ? s.lexer : s.language)+
-            wxString::Format(" · %d · ",s.style)+wxString::FromUTF8(s.name));
+        styleRows_.clear();
+        for (size_t i = 0; i < settings_.styles.size(); ++i) {
+            const auto &s = settings_.styles[i];
+            if (s.lexer == "*") continue; // Character colours have their own controls.
+            styleRows_.push_back(i);
+            styleList_->Append(wxString::FromUTF8(s.language.empty() ? s.lexer : s.language)+
+                wxString::Format(" · %d · ",s.style)+wxString::FromUTF8(s.name));
+        }
         for (const auto &[picker,name] : characterColours_) {
             int value = 0xc0c0c0;
             for (const auto &style : settings_.styles)
@@ -998,13 +969,6 @@ private:
     }
     void renderStyleChoices() {
         styleChoices_ = lexerStyleChoices(themeLexerForLanguage(std::string(lexer_->GetStringSelection().utf8_string())));
-        if (lexer_->GetStringSelection() == "*") styleChoices_ = {
-            {0,"Global override",""},{32,"Default Style",""},{33,"Line number margin",""},{34,"Brace highlight style",""},
-            {35,"Bad brace colour",""},{37,"Indent guideline style",""},{0,"Selected text colour",""},
-            {0,"Caret colour",""},{0,"Current line background colour",""},{0,"Edge colour",""},
-            {25,"Mark Style 1",""},{24,"Mark Style 2",""},{23,"Mark Style 3",""},{22,"Mark Style 4",""},
-            {21,"Mark Style 5",""},{31,"Find Mark Style",""},{28,"Incremental highlight all",""},
-            {0,"EOL custom color",""},{0,"Non-printing characters custom color",""}};
         styleNumber_->Clear();
         for (const auto &style : styleChoices_) styleNumber_->Append(wxString::FromUTF8(style.name));
         if (!styleChoices_.empty()) styleNumber_->SetSelection(0);

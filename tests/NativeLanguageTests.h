@@ -240,7 +240,7 @@ inline void runNativeLanguageTests(const std::filesystem::path &temp) {
             require(validation.count==1 && delimiter->GetValue().empty(),
                 "invalid settings remain open with the original draft after the actual RTL warning");
             delimiter->SetValue(originalDelimiter);
-            auto *foreground=dynamic_cast<wxTextCtrl *>(rules.FindWindow("前景 RGB（- 跟随主题）"));
+            auto *foreground=dynamic_cast<wxTextCtrl *>(rules.FindWindow("前景 RGB（- 使用默认设置）"));
             require(foreground!=nullptr,"actual UDL rules window exposes its RGB field");
             const auto originalForeground=foreground->GetValue(); foreground->SetValue("invalid");
             validation.title="自定义语言"; validation.body="色值须为六位 RGB 或 -。";

@@ -142,7 +142,7 @@ enum Command : int {
     CmdTabMoveFirst, CmdTabMoveLast, CmdTabColorNone, CmdTabColor1, CmdTabColor2, CmdTabColor3, CmdTabColor4, CmdTabColor5,
     CmdBrowserFirefox, CmdBrowserChrome, CmdBrowserEdge, CmdBrowserIE,
     CmdOpenTerminal, CmdOpenPowerShell, CmdSystemReadOnly,
-    CmdStyleSettings, CmdShortcutSettings, CmdImportTheme, CmdPrintNow,
+    CmdStyleSettings, CmdShortcutSettings, CmdRetiredAppearanceSlot, CmdPrintNow,
     CmdFocusSearchResults, CmdColumnModeTip,
     CmdMenuIndent, CmdMenuUnindent,
     CmdEditContextMenu, CmdCommandLineHelp, CmdDebugInfo, CmdAbout,
@@ -159,7 +159,7 @@ enum Command : int {
     CmdOriginalEncodingBase = 3000,
     CmdOriginalWindowTabBase = 4000,
     CmdOriginalWindowTabLast = CmdOriginalWindowTabBase+39,
-    CmdBatchRules = 9000, CmdBatchRename, CmdBatchEncoding
+    CmdBatchRules = 9000, CmdBatchRename, CmdBatchEncoding, CmdCycleSave, CmdCopyLink, CmdMinimizeToTray
 };
 
 enum class SaveChoice { Save, Discard, Cancel };
@@ -245,7 +245,7 @@ struct MacroStep {
     int kind = 0; // 0 Scintilla, 1 application, 2 search, 3 column, 4 global line/column.
     FindRequest query;
     ColumnRequest column;
-    size_t bytes() const { return text.size()+query.find.size()+query.replace.size()+query.directory.size()+query.filters.size()+column.text.size(); }
+    size_t bytes() const { return text.size()+query.find.size()+query.replace.size()+query.directory.size()+query.filters.size()+column.text.size()+column.prefix.size(); }
     size_t memoryBytes() const { return sizeof(MacroStep)+bytes(); }
 };
 struct NamedMacro { std::string name; std::vector<MacroStep> steps; };
@@ -470,6 +470,9 @@ public:
     std::string documentBufferName(int id) const {
         const auto *doc = findDoc(id); return doc ? bufferName(*doc) : std::string();
     }
+    std::string documentPath(int id) const {
+        const auto *doc = findDoc(id); return doc ? doc->path : std::string();
+    }
     int activeDocument() const;
     std::string activeText();
     std::string activeSelection(uint64_t maxBytes = 0);
@@ -519,6 +522,7 @@ public:
     bool deleteActiveFile();
     bool setTabColor(int color);
     EditorSettings settings() const;
+    uint64_t ordinaryOpenLimit() const { return ResourceLimits::mib(settings_.resources.ordinaryOpenMiB); }
     bool setSettings(const EditorSettings &settings);
     bool saveSettingsChecked(const EditorSettings &settings,std::string &error);
     bool rememberColumnEditor(const ColumnEditorSettings &column);
@@ -564,6 +568,8 @@ public:
     bool restoreVersion(const std::string &id);
     bool deleteVersion(const std::string &id);
     bool monitoring() const;
+    void enableMonitoringMode();
+    void saveModifiedFilesOnTimer();
     void openPath(const std::string &path);
     void onCommand(Command command);
     void onNotify(int doc, const SCNotification *notification);
@@ -767,9 +773,11 @@ private:
     bool diskContentChanged(const Doc &doc) const;
     static uint64_t diskHash(const std::string &bytes);
     void refreshDiskHash(Doc &doc);
+    bool monitoringMode_ = false;
+    void startMonitoring(Doc &doc);
     void toggleMonitoring();
     void followFile(Doc &doc);
-    bool writeDocumentFile(const std::string &path, const std::string &bytes, const Doc &doc, std::string &error);
+    bool writeDocumentFile(const std::string &path, const std::string &bytes, const Doc &doc, std::string &error,bool periodic = false);
     void applyReadOnly(Doc &doc);
     void refreshFileReadOnly(Doc &doc);
     VersionHistory historyStore() const;
@@ -812,7 +820,7 @@ private:
     void applyLexer(Doc &doc);
     void touchTitles();
     void updateStatus();
-    bool save(Doc &doc, bool forceDialog);
+    bool save(Doc &doc, bool forceDialog,bool periodic = false);
     bool confirmClose(Doc &doc);
     void closeActive();
     void closeDocument(int id,bool confirm);
@@ -986,7 +994,7 @@ inline constexpr ExtraCommand extraCommands[] = {
     {CmdRedact,"遮盖选区为 █"},{CmdRedactBullet,"遮盖选区为 ●"},
     {CmdPasteHtml,"粘贴 HTML 源码"},{CmdPasteRtf,"粘贴 RTF 源码"},
     {CmdCopyBinary,"复制二进制内容"},{CmdCutBinary,"剪切二进制内容"},{CmdPasteBinary,"粘贴二进制内容"},
-    {CmdOpenUrl,"打开光标处链接"},{CmdInternetSearch,"选区联网搜索"},{CmdBrowserPreview,"在指定浏览器中预览"},
+    {CmdOpenUrl,"打开光标处链接"},{CmdCopyLink,"复制光标处链接"},{CmdInternetSearch,"选区联网搜索"},{CmdBrowserPreview,"在指定浏览器中预览"},
     {CmdBrowserChoose,"选择预览浏览器"},{CmdSearchEngine,"搜索引擎设置"},
     {CmdBrowserFirefox,"在 Firefox 中预览"},{CmdBrowserChrome,"在 Chrome 中预览"},
     {CmdBrowserEdge,"在 Edge 中预览"},{CmdBrowserIE,"在 Internet Explorer 中预览"},

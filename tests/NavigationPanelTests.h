@@ -112,9 +112,10 @@ inline void runNavigationPanelTests(const std::filesystem::path &root) {
         panel->configureNavigation(directory.u8string(),true,[] {});
         panel->requestSymbols("subroutine run()\nend\n","f77",{}); await([&] { return panel->symbolsBusy(); });
         menu = panel->functionRulesMenu();
-        wxCommandEvent invalid(wxEVT_MENU,menu->GetMenuItems()[1]->GetId()); menu->ProcessEvent(invalid);
-        require(!feedback.empty() && !std::filesystem::exists(directory/"functionList"/"f77.xml"),
-            "invalid upstream Fortran77 reports an error without replacing working rules");
+        require(feedback.empty() && panel->symbolItems().size() == 1,"fixed-form Fortran appears in the tree");
+        wxCommandEvent selectFixed(wxEVT_MENU,menu->GetMenuItems()[1]->GetId()); menu->ProcessEvent(selectFixed);
+        require(feedback.empty() && std::filesystem::exists(directory/"functionList"/"fortran77.xml"),
+            "the packaged Fortran77 rule can be selected and saved");
         feedback.clear();
     }
 

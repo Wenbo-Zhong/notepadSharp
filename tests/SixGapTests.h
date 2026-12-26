@@ -23,23 +23,26 @@ inline void runSixGapTests(const std::filesystem::path &temp) {
       <GUIConfig name="sessionExt">.NSSESSION</GUIConfig><GUIConfig name="workspaceExt">nspROJECT</GUIConfig>
     </GUIConfigs></NotepadPlus>)XML",error),error);
     EditorSettings preferences; NppImportReport report;
-    require(readNppConfiguration(config.u8string(),preferences,error,nullptr,&report) && report.omitted.empty(),error);
-    require(preferences.overrideForeground && preferences.overrideBackground && preferences.overrideFont &&
-        preferences.overrideFontSize && preferences.overrideBold && preferences.overrideItalic && preferences.overrideUnderline &&
+    require(readNppConfiguration(config.u8string(),preferences,error,nullptr,&report) &&
+        report.omitted == std::vector<std::string>{"globalOverride"},error);
+    require(!preferences.overrideForeground && !preferences.overrideBackground && !preferences.overrideFont &&
+        !preferences.overrideFontSize && !preferences.overrideBold && !preferences.overrideItalic && !preferences.overrideUnderline &&
         preferences.dialogFontFace == "Menlo" && preferences.dialogFontSize == 18 &&
         preferences.openSaveDirectoryMode == 1 && preferences.lastDialogDirectory == "/last" &&
         preferences.sessionExtension == ".NSSESSION" && preferences.workspaceExtension == "nspROJECT",
-        "all original preference names migrate with exact values");
+        "non-theme preferences migrate while global colour and font overrides are ignored");
     const auto saved = root/"settings.nsp"; EditorSettings restored;
     require(saveSettings(saved.u8string(),preferences) && loadSettings(saved.u8string(),restored) &&
-        restored.overrideUnderline && restored.dialogFontSize == 18 && restored.sessionExtension == ".NSSESSION",
+        !restored.overrideUnderline && restored.dialogFontSize == 18 && restored.sessionExtension == ".NSSESSION",
         "new preference fields survive restart");
     {
         SettingsDialog dialog(nullptr,restored,{}); dialog.Show();
         for (const auto *name : {"dialog_font_face","dialog_font_size","open_save_directory_mode","default_dialog_directory",
-            "session_extension","workspace_extension","override_foreground","override_background","override_font",
-            "override_font_size","override_bold","override_italic","override_underline"})
-            require(dialog.FindWindowByName(name,&dialog),"every new preference has a real graphical control");
+            "session_extension","workspace_extension"})
+            require(dialog.FindWindowByName(name,&dialog),"every supported preference has a real graphical control");
+        for (const auto *name : {"override_foreground","override_background","override_font","override_font_size",
+            "override_bold","override_italic","override_underline"})
+            require(!dialog.FindWindowByName(name,&dialog),"settings hide retired global override controls");
         auto *size = dynamic_cast<wxSpinCtrl *>(dialog.FindWindowByName("dialog_font_size",&dialog));
         auto *ext = dynamic_cast<wxTextCtrl *>(dialog.FindWindowByName("session_extension",&dialog));
         size->SetValue(16); ext->SetValue("portable");

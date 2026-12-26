@@ -3,6 +3,7 @@
 #include "Settings.h"
 #include "AtomicFile.h"
 #include <wx/image.h>
+#include <wx/settings.h>
 #include <wx/imagbmp.h>
 #include <wx/imagpng.h>
 #include <wx/mstream.h>
@@ -41,7 +42,7 @@ inline wxBitmap load(const ToolbarButton &button,const EditorSettings &settings,
     int pixels,double scale,std::string &error) {
     const bool standard = settings.toolbarStyle == 0;
     const bool filled = settings.toolbarStyle == 3 || settings.toolbarStyle == 4;
-    const bool dark = settings.theme == "Dark";
+    const bool dark = wxSystemSettings::GetAppearance().IsDark();
     const size_t variant = standard ? 8 : (dark ? 4 : 0)+(filled ? 2 : 0)+(disabled ? 1 : 0);
     wxImage image;
     if (!standard && !settings.toolbarIconDirectory.empty() && (!disabled || button.customDisabled)) {

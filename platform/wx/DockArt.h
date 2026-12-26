@@ -3,13 +3,9 @@
 #include <wx/aui/dockart.h>
 
 class EditorDockArt final : public wxAuiDefaultDockArt {
-    std::string theme_;
-    ApplePalette palette() const {
-        EditorSettings settings; settings.theme = theme_;
-        return ApplePalette::current(&settings);
-    }
+    ApplePalette palette() const { return ApplePalette::current(); }
 public:
-    EditorDockArt(const EditorSettings &settings,wxWindow &window) : theme_(settings.theme) {
+    explicit EditorDockArt(wxWindow &window) {
         SetMetric(wxAUI_DOCKART_CAPTION_SIZE,window.FromDIP(30));
         SetMetric(wxAUI_DOCKART_PANE_BORDER_SIZE,1);
         SetMetric(wxAUI_DOCKART_SASH_SIZE,window.FromDIP(5));

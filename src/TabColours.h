@@ -51,22 +51,20 @@ inline int widget(const EditorSettings &settings,const std::string &name,bool ba
 }
 inline int resolve(int value,const EditorSettings &settings,bool saturated = false,bool hover = false) {
     if (value < 0 || !valid(value)) return -1;
-    const bool dark = settings.theme == "Dark";
     if (isPalette(value)) {
         constexpr int light[]{0xf3f0cb,0xdbf3cb,0xcbdbf3,0xf3dbcb,0xf3cbee};
-        constexpr int night[]{0x807848,0x568048,0x507094,0x804849,0x754880};
         const int index = value-paletteBase;
-        value = widget(settings,std::string(dark ? "Tab color dark mode " : "Tab color ")+
-            std::to_string(index+1),true,(dark ? night : light)[index]);
+        value = widget(settings,std::string("Tab color ")+
+            std::to_string(index+1),true,light[index]);
         // Notepad++ stores the colour in Windows' integer 0..240 HLS space.
         auto colour = hls(value);
-        if (saturated) { colour.l = dark ? 146 : 140; colour.s = std::min(240,colour.s+(dark ? 100 : 30)); }
+        if (saturated) { colour.l = 140; colour.s = std::min(240,colour.s+30); }
         if (hover) colour.l = std::min(240,colour.l+15);
         return rgb(colour);
     }
     if (!saturated && !hover) return value;
     auto colour = hls(value);
-    if (saturated) { colour.l = dark ? 146 : 140; colour.s = std::min(240,colour.s+(dark ? 100 : 30)); }
+    if (saturated) { colour.l = 140; colour.s = std::min(240,colour.s+30); }
     if (hover) colour.l = std::min(240,colour.l+15);
     return rgb(colour);
 }

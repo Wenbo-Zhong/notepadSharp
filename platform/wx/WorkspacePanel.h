@@ -91,11 +91,24 @@ public:
         });
         save->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { if (saveDocuments_) saveDocuments_(selectedDocuments()); });
         close->Bind(wxEVT_BUTTON,[this](wxCommandEvent &) { if (closeDocuments_) closeDocuments_(selectedDocuments()); });
-        documents_->Bind(wxEVT_LIST_ITEM_RIGHT_CLICK,[this](wxListEvent &) {
-            wxMenu menu; const int save = wxWindow::NewControlId(),close = wxWindow::NewControlId();
-            menu.Append(save,"保存所选"); menu.Append(close,"关闭所选");
-            menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { if (saveDocuments_) saveDocuments_(selectedDocuments()); },save);
-            menu.Bind(wxEVT_MENU,[this](wxCommandEvent &) { if (closeDocuments_) closeDocuments_(selectedDocuments()); },close);
+        documents_->Bind(wxEVT_LIST_ITEM_RIGHT_CLICK,[this](wxListEvent &e) {
+            if (e.GetIndex() < 0) return;
+            const int clicked = static_cast<int>(documents_->GetItemData(e.GetIndex()));
+            auto ids = selectedDocuments();
+            if (std::find(ids.begin(),ids.end(),clicked) == ids.end()) ids = {clicked};
+            wxMenu menu;
+            const auto action = [&](const wxString &label,auto callback) {
+                const int id = menu.Append(wxID_ANY,label)->GetId();
+                menu.Bind(wxEVT_MENU,[callback](wxCommandEvent &) { callback(); },id);
+            };
+            action("保存所选",[&] { if (saveDocuments_) saveDocuments_(ids); });
+            action("关闭所选",[&] { if (closeDocuments_) closeDocuments_(ids); });
+            if (closeOthers_) action("关闭其他文件",[&] { closeOthers_(ids); });
+            if (copyDocuments_) {
+                menu.AppendSeparator();
+                action("复制所选文件名",[&] { copyDocuments_(ids,false); });
+                action("复制所选完整路径",[&] { copyDocuments_(ids,true); });
+            }
             documents_->PopupMenu(&menu);
         });
         documents_->Bind(wxEVT_LIST_COL_CLICK,[this](wxListEvent &e) {
@@ -189,6 +202,10 @@ public:
     const std::vector<wxTreeItemId> &symbolItems() const { return displayed_; }
     wxSearchCtrl *symbolFilter() const { return filter_; }
     void refreshFolder() { renderProjects(); }
+    void configureSelectionActions(std::function<void(const std::vector<int> &)> others,
+        std::function<void(const std::vector<int> &,bool)> copy) {
+        closeOthers_ = std::move(others); copyDocuments_ = std::move(copy);
+    }
     void configureDocumentActions(std::function<void(const std::vector<int> &)> save,
         std::function<void(const std::vector<int> &)> close,std::function<void()> preferences = {}) {
         saveDocuments_ = std::move(save); closeDocuments_ = std::move(close); preferencesChanged_ = std::move(preferences);
@@ -396,7 +413,8 @@ private:
     int lastActive_ = 0, documentSort_ = -1;
     int extWidth_ = 50,pathWidth_ = 50;
     bool documentAscending_ = true,showExt_ = true,showPath_ = true;
-    std::function<void(const std::vector<int> &)> saveDocuments_,closeDocuments_;
+    std::function<void(const std::vector<int> &)> saveDocuments_,closeDocuments_,closeOthers_;
+    std::function<void(const std::vector<int> &,bool)> copyDocuments_;
     std::function<void()> preferencesChanged_;
     std::vector<DocumentSymbol> symbolData_;
     std::vector<wxTreeItemId> displayed_;
@@ -489,7 +507,8 @@ private:
         }
         if (functionsSorted()) symbols_->SortChildren(root);
         for (const auto &entry : containers) symbols_->Expand(entry.second);
-        symbols_->Expand(root); symbols_->Thaw();
+        // The hidden root is always expanded and cannot be expanded on wxMSW.
+        symbols_->Thaw();
     }
     void renderDocuments(const std::vector<int> *preserved = nullptr) {
         const auto selected = preserved ? *preserved : selectedDocuments();
@@ -512,7 +531,7 @@ private:
             const int colour = TabColours::resolve(doc.tabColor,paletteSettings_);
             if (colour >= 0) {
                 documents_->SetItemBackgroundColour(row,wxColour((colour>>16)&255,(colour>>8)&255,colour&255));
-                documents_->SetItemTextColour(row,paletteSettings_.theme == "Dark" ? *wxWHITE : *wxBLACK);
+                documents_->SetItemTextColour(row,*wxBLACK);
             }
             for (int c = 1;c < documents_->GetColumnCount();++c) documents_->SetItem(row,c,wxString::FromUTF8(columnText(doc,c)));
             if (std::find(selected.begin(),selected.end(),doc.id) != selected.end())

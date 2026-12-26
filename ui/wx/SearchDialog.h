@@ -22,6 +22,7 @@ public:
     void ConfigureHistoryCallback(std::function<void(const SearchHistory &)> changed) { historyChanged_ = std::move(changed); }
     void UpdateIncrementalOptions(bool matchCase,bool highlight,bool count);
     void ConfigureDocumentFilter(std::function<std::string()> filter) { getDocumentFilter_ = std::move(filter); }
+    void ConfigureActiveDocumentPath(std::function<std::string()> path) { getActiveDocumentPath_ = std::move(path); }
     void ConfigureProjectPanels(std::function<std::vector<WorkspaceProject>(size_t)> projects) {
         getPanelProjects_ = std::move(projects);
     }
@@ -41,6 +42,11 @@ private:
     EditorSettings languageSettings_;
     std::vector<std::pair<wxWindow *,wxFont>> originalFonts_;
     wxNotebook *page_;
+    wxButton *compactButton_ = nullptr;
+    wxStaticText *replaceLabel_ = nullptr, *compactOptions_ = nullptr;
+    wxSizer *transferButtons_ = nullptr, *options_ = nullptr, *modeRow_ = nullptr, *appearance_ = nullptr;
+    bool compact_ = false;
+    int layoutPage_ = wxNOT_FOUND;
     wxChoice *syntax_ = nullptr, *encoding_ = nullptr;
     wxTextEntry *find_, *replace_;
     wxCheckBox *matchCase_, *wholeWord_, *wrap_, *backwards_, *selection_, *dot_, *unicode_;
@@ -51,7 +57,7 @@ private:
     bool selectionPending_ = false, scopeReviewRequired_ = false;
     void OnActivate(wxActivateEvent &event);
     SearchHistory history_;
-    std::string historyPath_;
+    std::string historyPath_, layoutPath_;
     bool writableHistory_ = false;
     bool corruptHistory_ = false;
     wxPanel *folderOptions_ = nullptr, *directoryRow_ = nullptr;
@@ -72,12 +78,16 @@ private:
     std::function<std::string()> getDocumentFilter_;
     std::function<std::vector<WorkspaceProject>()> getProjects_;
     std::function<std::string()> getDirectory_;
+    std::function<std::string()> getActiveDocumentPath_;
     std::function<void(const FolderRequest &)> folderPerform_;
     FolderRequest folderLimits_;
     void RefreshHistory();
     void PersistHistory();
     void StoreOptions();
     void ApplyTransparency(bool active);
+    void ToggleCompactMode();
+    void UseActiveDirectory();
+    void UpdateLayout(int page);
     void RefreshProjects();
     void OnAction(wxCommandEvent &event);
     void OnSyntax(wxCommandEvent &event);

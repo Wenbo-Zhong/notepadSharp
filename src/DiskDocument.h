@@ -264,6 +264,6 @@ private:
 };
 
 // Fast opening decision: size metadata + bounded binary prefix probe only.
-bool needsDiskDocument(const std::string &path);
+bool needsDiskDocument(const std::string &path,uint64_t ordinaryLimit = DiskDocument::NormalLimit);
 bool encodeDiskFragment(const std::string &text,const std::string &encoding,
                         std::string &bytes,std::string &error);

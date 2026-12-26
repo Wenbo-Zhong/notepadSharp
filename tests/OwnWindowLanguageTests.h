@@ -346,7 +346,7 @@ inline void runOwnWindowLanguageTests(const std::filesystem::path &temp,const Ed
         wxCommandEvent event(wxEVT_BUTTON,apply->GetId()); apply->GetEventHandler()->ProcessEvent(event);
         hook.Unregister();
         require(hook.count==2 && !frame.syncBusy() && frame.syncPlan().files.size()==1 &&
-            readFileBounded(right/"sample.txt",1024,bytes,error) && bytes=="right\n",
+            readFileBounded((right/"sample.txt").u8string(),1024,bytes,error) && bytes=="right\n",
             "declining the actual RTL synchronization confirmation leaves target bytes and preview unchanged");
     }
     {
@@ -375,7 +375,7 @@ inline void runOwnWindowLanguageTests(const std::filesystem::path &temp,const Ed
         wxCloseEvent close(wxEVT_CLOSE_WINDOW,frame.GetId()); close.SetCanVeto(true);
         frame.GetEventHandler()->ProcessEvent(close); hook.Unregister();
         require(hook.count==3 && close.GetVeto() && frame.comparison()->document(1).modified() &&
-            readFileBounded(right/"sample.txt",1024,bytes,error) && bytes=="right\n",
+            readFileBounded((right/"sample.txt").u8string(),1024,bytes,error) && bytes=="right\n",
             "cancelling actual RTL comparison close retains the unsaved merge and original source bytes");
     }
 }

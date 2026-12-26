@@ -41,7 +41,7 @@ inline void runCharacterPreferencesTests(const std::filesystem::path &temp) {
     const int id = frame.app_.activeDocument();
     auto *ordinary = frame.docs_.at(id)->activeView();
     const auto textPath = root/"characters.txt";
-    require(writeFileAtomic(textPath,"x\xE2\x80\x8B\x01\r\nnext\n",error),"write native character rendering fixture");
+    require(writeFileAtomic(textPath.u8string(),"x\xE2\x80\x8B\x01\r\nnext\n",error),"write native character rendering fixture");
     PagedSession state; state.path = textPath.u8string(); state.encoding = "UTF-8"; state.selected = true;
     frame.restorePagedSessions({state});
     require(!frame.diskDocs_.empty(),"open actual paged character editor");

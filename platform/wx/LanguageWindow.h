@@ -95,6 +95,22 @@ private:
             translateControls(child,settings);
         }
     }
+#ifdef __WXMSW__
+    // Native message and file dialogs have no HWND before ShowModal. wxMSW
+    // renders these dialogs using the owner's direction, and the modal hook
+    // needs to be able to query their requested direction before creation.
+    wxLayoutDirection pendingDirection_ = wxLayout_Default;
+public:
+    wxLayoutDirection GetLayoutDirection() const override {
+        if (this->GetHandle()) return Base::GetLayoutDirection();
+        if (pendingDirection_ != wxLayout_Default) return pendingDirection_;
+        return interfaceLayoutDirection(this->GetParent());
+    }
+    void SetLayoutDirection(wxLayoutDirection direction) override {
+        if (this->GetHandle()) Base::SetLayoutDirection(direction);
+        else pendingDirection_ = direction;
+    }
+#endif
 public:
 #ifdef __WXOSX_COCOA__
     wxLayoutDirection GetLayoutDirection() const override {

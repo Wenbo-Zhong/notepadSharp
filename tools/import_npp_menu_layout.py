@@ -95,6 +95,8 @@ def main():
     def emit(nodes, depth):
         for node in nodes:
             command, key = node["command"], node["key"]
+            if command == 48006:  # Theme import was retired.
+                continue
             label = names.get(key if command == -1 else str(command), node["label"])
             if command == 47000:
                 label = label.replace("Notepad++", "NotepadSharp")

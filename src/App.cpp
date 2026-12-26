@@ -197,7 +197,7 @@ std::vector<DocumentInfo> App::documents() const {
         std::string custom;
         if (doc.lexer == "notepadsharp_custom") {
             if (doc.customLanguage == customLanguageTemplateKey) custom = customLanguageTemplate_.name;
-            else if (const auto *value = customLanguageFor(customLanguages_,documentIdentity(doc),doc.customLanguage,settings_.theme == "Dark"))
+            else if (const auto *value = customLanguageFor(customLanguages_,documentIdentity(doc),doc.customLanguage))
                 custom = value->name;
         }
         const auto language = doc.navigationLanguage.empty() ?
@@ -593,9 +593,8 @@ void App::themeSyntaxEditor(const std::function<intptr_t(unsigned,uintptr_t,intp
     const SyntaxConfiguration &configuration) const {
     auto s = [&](unsigned msg,uintptr_t w = 0,intptr_t l = 0) { return send(msg,w,l); };
     const std::string font = settings_.fontFace.empty() ? host_.monoFont() : settings_.fontFace;
-    const bool dark = settings_.theme == "Dark", solar = settings_.theme == "Solarized";
-    const int foreground = dark ? 0xD8D8D8 : solar ? 0x756E58 : 0x202020;
-    const int background = dark ? 0x242424 : solar ? 0xE3F6FD : 0xFFFFFF;
+    const int foreground = 0x202020;
+    const int background = 0xFFFFFF;
     const auto language = syntaxThemeLanguage(configuration.properties,configuration.lexer);
     const bool nfo = language == "nfo";
     s(SCI_STYLERESETDEFAULT);
@@ -626,10 +625,10 @@ void App::themeSyntaxEditor(const std::function<intptr_t(unsigned,uintptr_t,intp
     base.colorStyle |= 3;
     applyStyle(base);
     s(SCI_STYLECLEARALL);
-    const int comment = dark ? 0x80B080 : 0x008000;
-    const int keyword = dark ? 0xF0BA80 : 0xFF0000;
-    const int string = dark ? 0x90C0E0 : 0x1515A0;
-    const int number = dark ? 0xB0A0D0 : 0x800080;
+    const int comment = 0x008000;
+    const int keyword = 0xFF0000;
+    const int string = 0x1515A0;
+    const int number = 0x800080;
     const auto &lexer = configuration.lexer;
     auto colour = [&](std::initializer_list<int> styles, int value, bool bold = false) {
         for (int number : styles) {
@@ -639,7 +638,7 @@ void App::themeSyntaxEditor(const std::function<intptr_t(unsigned,uintptr_t,intp
             applyStyle(style);
         }
     };
-    for (const auto &style : defaultLexerStyles(lexer,dark)) {
+    for (const auto &style : defaultLexerStyles(lexer)) {
         auto value = style; value.inheritFontStyle = !value.bold; value.colorStyle = 1;
         value.italic = s(SCI_STYLEGETITALIC,STYLE_DEFAULT); value.underline = s(SCI_STYLEGETUNDERLINE,STYLE_DEFAULT);
         applyStyle(value);
@@ -683,14 +682,14 @@ void App::themeSyntaxEditor(const std::function<intptr_t(unsigned,uintptr_t,intp
     } else for (bool specific : {false,true})
         for (const auto &style : settings_.styles) if (matchesSyntaxStyle(style,lexer,language) &&
             (!style.language.empty()) == specific) applyStyle(style);
-    s(SCI_STYLESETFORE, STYLE_LINENUMBER, dark ? 0xA0A0A0 : 0x606060);
-    s(SCI_STYLESETBACK, STYLE_LINENUMBER, dark ? 0x303030 : solar ? 0xD5EEE8 : 0xF3F3F3);
-    const int marginBackground = dark ? 0x303030 : solar ? 0xD5EEE8 : 0xF3F3F3;
+    s(SCI_STYLESETFORE, STYLE_LINENUMBER, 0x606060);
+    s(SCI_STYLESETBACK, STYLE_LINENUMBER, 0xF3F3F3);
+    const int marginBackground = 0xF3F3F3;
     s(SCI_SETMARGINBACKN,2,marginBackground);
     s(SCI_SETFOLDMARGINCOLOUR,1,marginBackground);
     s(SCI_SETFOLDMARGINHICOLOUR,1,marginBackground);
     s(SCI_SETCARETFORE, foreground);
-    s(SCI_SETSELBACK, 1, dark ? 0x805840 : 0xD8C8B4);
+    s(SCI_SETSELBACK, 1, 0xD8C8B4);
     int selectionForeground = foreground;
     s(SCI_STYLESETFONT, STYLE_LINENUMBER, reinterpret_cast<intptr_t>(font.c_str()));
     for (const auto &style : settings_.styles) if (style.lexer == "*" && style.style != STYLE_DEFAULT) {
@@ -785,7 +784,7 @@ SyntaxConfiguration App::syntaxForPath(const std::string &path,int language,cons
     for (size_t i = 0;i < configuration.keywords.size();++i)
         configuration.keywords[i] = i < defaults.size() ? defaults[i] : std::string();
     if (language < 0 || !manual.empty()) if (const auto *custom = manual == customLanguageTemplateKey ?
-        &customLanguageTemplate_ : customLanguageFor(customLanguages_,path,manual,settings_.theme == "Dark")) {
+        &customLanguageTemplate_ : customLanguageFor(customLanguages_,path,manual)) {
         configuration.custom = std::make_shared<CustomLanguage>(*custom);
         configuration.lexer = "notepadsharp_custom"; configuration.keywords[0] = custom->keywords;
     }
@@ -1049,10 +1048,28 @@ void App::openPath(const std::string &path) {
     applyLexer(*doc);
     applyView(doc->id);
     send(SCI_GOTOPOS, 0);
+    if (monitoringMode_ && !restoring_) startMonitoring(*doc);
     touchTitles();
 }
 
-bool App::save(Doc &doc, bool forceDialog) {
+void App::saveModifiedFilesOnTimer() {
+    if (savingForbidden_ || restoring_ || playingMacro_ || macroRecording()) return;
+    std::vector<int> ids;
+    for (const auto &doc : docs_) if (doc.modified && !doc.path.empty()) ids.push_back(doc.id);
+    size_t skipped = 0, saved = 0;
+    for (const int id : ids) {
+        auto *doc = findDoc(id);
+        if (!doc || !doc->modified || doc->path.empty()) continue;
+        if (doc->transient || doc->absentPlaceholder || doc->monitoring || doc->userReadOnly ||
+            doc->fileReadOnly || !doc->savedDiskHashKnown || doc->diskChanged || diskChanged(*doc) ||
+            sendTo(id,SCI_GETREADONLY) || !save(*doc,false,true)) ++skipped;
+        else ++saved;
+    }
+    if (saved || skipped) host_.setStatus("定时保存 "+std::to_string(saved)+" 个文件，跳过 "+
+        std::to_string(skipped)+" 个只读、已变化或无法写入的文件。");
+}
+
+bool App::save(Doc &doc, bool forceDialog,bool periodic) {
     if (savingForbidden_) {
         host_.alertMessage(nativeMessage(settings_,"FullReadOnlySavingForbidden","保存失败","此实例启动时禁止保存。"));
         return false;
@@ -1077,12 +1094,13 @@ bool App::save(Doc &doc, bool forceDialog) {
         return false;
     }
     if ((path == doc.path || (samePath && !compareError)) && (doc.diskChanged || diskChanged(doc) || diskContentChanged(doc))) {
-        if (!host_.askOverwriteExternal(nativeMessage(settings_,"ConfirmOverwriteExternal","确认覆盖外部修改",
+        if (periodic || !host_.askOverwriteExternal(nativeMessage(settings_,"ConfirmOverwriteExternal","确认覆盖外部修改",
             "磁盘上的文件已被修改或移除。是否仍用编辑器内容覆盖？\n$STR_REPLACE$",0,&path))) return false;
     }
     std::string encoded;
-    if (!TextEncoding::encodeEditorText(data, doc.encoding, encoded, error)) { host_.alert(error); return false; }
-    if (!writeDocumentFile(path, encoded, doc, error)) {
+    if (!TextEncoding::encodeEditorText(data, doc.encoding, encoded, error)) { if (!periodic) host_.alert(error); return false; }
+    if (!writeDocumentFile(path, encoded, doc, error,periodic)) {
+        if (periodic) return false;
         bool readOnly = false; std::string attributeError;
         if (fileReadOnly(path,readOnly,attributeError) && readOnly)
             host_.alertMessage(nativeMessage(settings_,"ReadOnlyFileCannotBeSaved","只读文件无法保存",error,0,&path));
@@ -1090,14 +1108,15 @@ bool App::save(Doc &doc, bool forceDialog) {
         return false;
     }
     if (doc.path != path && !doc.languageFromMenu) { doc.language = -1; doc.customLanguage.clear(); }
-    doc.path = path; doc.bufferName.clear(); doc.tabRenamed = false; doc.absentPlaceholder = false;
-    observeDisk(doc); rememberFile(path);
+    doc.path = path;
+    if (!periodic) { doc.bufferName.clear(); doc.tabRenamed = false; doc.absentPlaceholder = false; }
+    observeDisk(doc);
+    if (!periodic) rememberFile(path);
     doc.savedEncoding = doc.encoding;
     doc.savedDiskHash = diskHash(encoded); doc.savedDiskHashKnown = true;
     sendTo(doc.id, SCI_SETSAVEPOINT);
     doc.modified = false;
-    applyLexer(doc);
-    applyView(doc.id);
+    if (!periodic) { applyLexer(doc); applyView(doc.id); }
     applyReadOnly(doc);
     touchTitles();
     checkpoint();

@@ -4,9 +4,8 @@
 
 class EditorToolbarArt final : public wxAuiGenericToolBarArt {
 public:
-    explicit EditorToolbarArt(const std::string &theme) {
-        EditorSettings settings; settings.theme = theme;
-        palette_ = ApplePalette::current(&settings);
+    EditorToolbarArt() {
+        palette_ = ApplePalette::current();
         dark_ = palette_.dark; background_ = palette_.surface; foreground_ = palette_.text;
     }
     wxAuiToolBarArt *Clone() override { return new EditorToolbarArt(*this); }

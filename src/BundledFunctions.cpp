@@ -9,9 +9,18 @@ std::string joinRules(std::initializer_list<const char *> pieces) {
     return result;
 }
 const std::map<std::string,std::string> &rules() {
-    static const std::map<std::string,std::string> values = {
+    static const auto values = [] {
+        std::map<std::string,std::string> bundled = {
 #include "BundledFunctionsData.h"
-    };
+        };
+        // Upstream fcaaca3c misses a closing parenthesis in the fixed-form
+        // comment expression. Keep the vendored bytes and user XML untouched.
+        auto &fixed = bundled.at("fortran77");
+        const std::string incomplete = "(?m-s:(?:!|^[Cc*].*$)";
+        const auto at = fixed.find(incomplete+" ");
+        if (at != std::string::npos) fixed.insert(at+incomplete.size(),")");
+        return bundled;
+    }();
     return values;
 }
 }

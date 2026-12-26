@@ -7,7 +7,34 @@ inline void runFileDetectionTests(const std::filesystem::path &temp) {
     const auto write = [&](const std::string &path,const std::string &text) {
         require(writeFileAtomic(path,text,error),"write external detection fixture");
     };
+    {
+        const auto a = (root/"periodic-a.txt").u8string(),b = (root/"periodic-b.txt").u8string();
+        write(a,"abc"); write(b,"xyz");
+        TestHost host; App app(host); host.observer = &app; app.start();
+        app.openPath(a); host.sci(SCI_APPENDTEXT,1,reinterpret_cast<intptr_t>("!"));
+        app.openPath(b); host.sci(SCI_APPENDTEXT,1,reinterpret_cast<intptr_t>("!"));
+        write(b,"external");
+        app.onCommand(CmdNew); host.text("untitled");
+        const auto selected = app.activeDocument();
+        app.saveModifiedFilesOnTimer();
+        std::string data;
+        require(readFileBounded(a,100,data,error) && data == "abc!" &&
+            readFileBounded(b,100,data,error) && data == "external" &&
+            !host.savePathQuestions && !host.overwriteQuestions && app.activeDocument() == selected &&
+            host.text() == "untitled","periodic save leaves external changes and untitled documents alone");
+    }
     write(first,"first original"); write(second,"second original");
+    {
+        TestHost host; App app(host); host.observer = &app; app.start();
+        app.openPath(first); app.enableMonitoringMode();
+        require(app.monitoring() && host.sci(SCI_GETREADONLY),"monitoring mode covers existing files");
+        app.openPath(second);
+        require(app.monitoring() && host.sci(SCI_GETREADONLY),"monitoring mode follows later opens");
+    }
+    const auto pagePath = (root/"paging.txt").u8string();
+    write(pagePath,std::string(1024*1024+1,'a'));
+    require(!needsDiskDocument(pagePath) && needsDiskDocument(pagePath,ResourceLimits::mib(1)),
+        "user paging threshold may be lower than the hard ordinary editor limit");
     EditorSettings settings;
     require(settings.fileDetectionScope == 2 && !settings.fileAutoReload && !settings.fileReloadGoEnd,
         "file detection starts with original current-files and confirmation defaults");
@@ -95,7 +122,12 @@ inline void runFileDetectionTests(const std::filesystem::path &temp) {
             host.sci(SCI_GETCURRENTPOS) == host.sci(SCI_GETLENGTH) && host.sci(SCI_GETSELECTIONEMPTY),
             "activation reloads the latest hidden version and applies the current EOF preference");
         app.onTabChanged(secondId);
-        host.reloadExternal = true; write(second,"confirmed dirty replacement"); app.pollFiles();
+        host.reloadExternal = true;
+        // Same-size writes may share a timestamp on Windows. Model a later external edit.
+        const auto previous = std::filesystem::last_write_time(std::filesystem::u8path(second));
+        write(second,"confirmed dirty replacement");
+        std::filesystem::last_write_time(std::filesystem::u8path(second),previous+std::chrono::seconds(1));
+        app.pollFiles();
         require(host.reloadQuestions == 2 && app.activeText() == "confirmed dirty replacement",
             "dirty file reloads only after explicit confirmation");
         std::filesystem::remove(std::filesystem::u8path(second)); app.pollFiles();
@@ -131,7 +163,7 @@ inline void runFileDetectionTests(const std::filesystem::path &temp) {
             after.views[0].firstLine == before.views[0].firstLine && after.views[0].xOffset == before.views[0].xOffset,
             "ordinary external reload preserves directional selection and both viewport axes");
         settings.fileReloadGoEnd = true; require(app.setSettings(settings),"enable post-reload EOF navigation");
-        write(first,lines+"new tail"); app.pollFiles();
+        write(first,lines+"new final tail"); app.pollFiles();
         require(host.sci(SCI_GETCURRENTPOS) == host.sci(SCI_GETLENGTH) && host.sci(SCI_GETSELECTIONEMPTY),
             "go-to-end option runs after automatic reload");
     }
@@ -185,7 +217,9 @@ inline void runFileDetectionTests(const std::filesystem::path &temp) {
             disk.selectionCaret() <= 17 && disk.page().begin < 17,
             "confirmed shortened paged replacement clamps old page and selection coordinates");
         settings.fileReloadGoEnd = true; require(app.setSettings(settings),"enable paged EOF navigation");
-        write(path,"short replacement\nnew tail"); disk.pollExternalChanges(true); awaitDiskEditorFrame(disk);
+        write(path,"short replacement\nnew tail");
+        // Explicitly target the active pane. Without a target, cloned views prefer the primary pane.
+        disk.pollExternalChanges(true,disk.editor()); awaitDiskEditorFrame(disk);
         require(disk.selectionCaret() == disk.document()->size() && disk.selectionAnchor() == disk.document()->size(),
             "paged EOF option runs after both asynchronous pane restorations");
         settings.fileDetectionScope = 0; require(app.setSettings(settings),"disable paged automatic detection");
@@ -211,10 +245,10 @@ inline void runFileDetectionTests(const std::filesystem::path &temp) {
         wxFrame parent(nullptr,wxID_ANY,"Encoded external reload",wxDefaultPosition,wxSize(1100,820)); parent.Show();
         DiskEditorFrame disk(&parent,path,(root/"encoded-cache").u8string(),false,false,0,1,&app);
         disk.Show(); awaitDiskEditorFrame(disk); disk.setDual(true); awaitDiskEditorFrame(disk);
-        disk.setSelection(20,40);
+        disk.setSelection(20,40); awaitDiskEditorFrame(disk);
         disk.editor()->send(SCI_ADDSELECTION,60,50);
         disk.activatePane(true); awaitDiskEditorFrame(disk);
-        disk.scrollTo(1500); awaitDiskEditorFrame(disk); disk.setSelection(88000,88040);
+        disk.scrollTo(1500); awaitDiskEditorFrame(disk); disk.setSelection(88000,88040); awaitDiskEditorFrame(disk);
         const auto before = disk.sessionState();
         std::array<std::pair<uint64_t,uint64_t>,2> expected;
         DiskDocument::Progress progress;

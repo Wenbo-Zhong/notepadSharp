@@ -135,7 +135,17 @@ void App::toggleMonitoring() {
         updateStatus();
         return;
     }
-    if (doc->path.empty() || doc->modified || send(SCI_GETMODIFY)) {
+    startMonitoring(*doc);
+}
+void App::enableMonitoringMode() {
+    monitoringMode_ = true;
+    for (auto &doc : docs_)
+        if (!doc.transient && !doc.monitoring && !doc.modified && !doc.path.empty() &&
+            !doc.absentPlaceholder && !doc.diskChanged) startMonitoring(doc);
+}
+void App::startMonitoring(Doc &document) {
+    auto *doc = &document;
+    if (doc->path.empty() || doc->modified || sendTo(doc->id,SCI_GETMODIFY)) {
         host_.alert("请先保存文档，再启用文件监视。");
         return;
     }
@@ -149,8 +159,8 @@ void App::toggleMonitoring() {
     doc->follower = std::move(follower);
     doc->monitorReadOnly = doc->userReadOnly;
     doc->monitoring = true;
-    send(SCI_SETREADONLY, 1);
-    send(SCI_DOCUMENTEND);
+    sendTo(doc->id,SCI_SETREADONLY, 1);
+    sendTo(doc->id,SCI_DOCUMENTEND);
     updateStatus();
 }
 void App::followFile(Doc &doc) {

@@ -17,9 +17,8 @@
 struct ApplePalette {
     wxColour surface,content,text,secondary,separator,accent,selection;
     bool dark = false;
-    static ApplePalette current(const EditorSettings *settings = nullptr) {
-        const bool systemDark = wxSystemSettings::GetAppearance().IsDark();
-        const bool dark = systemDark || (settings && settings->theme == "Dark");
+    static ApplePalette current(const EditorSettings * = nullptr) {
+        const bool dark = wxSystemSettings::GetAppearance().IsDark();
         auto accent = wxSystemSettings::GetColour(wxSYS_COLOUR_HIGHLIGHT);
         return dark ? ApplePalette{wxColour(30,30,32),wxColour(38,38,40),wxColour(245,245,247),
             wxColour(174,174,178),wxColour(64,64,68),accent,wxColour(48,65,86),true} :

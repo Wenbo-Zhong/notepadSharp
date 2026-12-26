@@ -537,7 +537,10 @@ void App::loadMacro() {
         macroBytes_ += step.memoryBytes();
 }
 void App::writeMacroSteps(std::ostream &out, const std::vector<MacroStep> &steps) {
-    out << "NotepadSharpMacro5\n" << steps.size() << '\n';
+    const bool withPrefix = std::any_of(steps.begin(),steps.end(),[](const auto &s) {
+        return s.kind == 3 && !s.column.prefix.empty();
+    });
+    out << (withPrefix ? "NotepadSharpMacro6\n" : "NotepadSharpMacro5\n") << steps.size() << '\n';
     for (const auto &step : steps) {
         out << step.kind << ' ' << step.message << ' ' << step.w << ' ' << step.l << ' ' << std::quoted(step.text);
         if (step.kind == 2) {
@@ -552,6 +555,7 @@ void App::writeMacroSteps(std::ostream &out, const std::vector<MacroStep> &steps
             out << ' ' << std::quoted(c.text) << ' ' << c.start << ' ' << c.step << ' ' << c.width
                 << ' ' << c.numbers << ' ' << c.hexadecimal << ' ' << c.original << ' ' <<
                 c.repeat << ' ' << c.format << ' ' << c.leading;
+            if (withPrefix) out << ' ' << std::quoted(c.prefix);
         }
         out << '\n';
     }
@@ -560,7 +564,8 @@ bool App::readMacroSteps(std::istream &in, std::vector<MacroStep> &steps,const R
     const auto maxMacroBytes = ResourceLimits::mib(limits.macroMemoryMiB);
     std::string magic; in >> std::ws; std::getline(in,magic);
     size_t count = 0, bytes = 0;
-    const bool version5 = magic == "NotepadSharpMacro5";
+    const bool version6 = magic == "NotepadSharpMacro6";
+    const bool version5 = version6 || magic == "NotepadSharpMacro5";
     const bool version4 = version5 || magic == "NotepadSharpMacro4";
     if ((magic != "NotepadSharpMacro1" && magic != "NotepadSharpMacro2" && magic != "NotepadSharpMacro3" && !version4) ||
         !(in >> count) || count > maxMacroBytes/sizeof(MacroStep)) return false;
@@ -600,7 +605,8 @@ bool App::readMacroSteps(std::istream &in, std::vector<MacroStep> &steps,const R
             if (!(in >> std::quoted(c.text) >> c.start >> c.step >> c.width >> c.numbers >> c.hexadecimal) ||
                 c.width < 0 || c.width > 64 || c.text.size() > maxMacroBytes ||
                 c.text.find_first_of("\r\n\0",0,3) != std::string::npos) return false;
-            if (version5 && (!(in >> c.original >> c.repeat >> c.format >> c.leading) || !validColumnRequest(c))) return false;
+            if (version5 && (!(in >> c.original >> c.repeat >> c.format >> c.leading) ||
+                (version6 && !(in >> std::quoted(c.prefix))) || !validColumnRequest(c))) return false;
             c.cancelled = false;
         }
         if (step.memoryBytes() > maxMacroBytes-bytes) return false;

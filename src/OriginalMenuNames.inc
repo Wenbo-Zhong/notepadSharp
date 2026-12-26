@@ -408,7 +408,6 @@
 {{"Settings","Style Configurator..."},46001},
 {{"Settings","Shortcut Mapper..."},48009},
 {{"Settings","Import plugin(s)..."},48005},
-{{"Settings","Import style theme(s)..."},48006},
 {{"Settings","Edit Popup ContextMenu"},48018},
 {{"Tools","Generate..."},48501},
 {{"Tools","Generate from files..."},48502},

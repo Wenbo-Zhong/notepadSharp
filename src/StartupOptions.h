@@ -10,7 +10,7 @@ struct StartupFile {
 struct StartupOptions {
     std::string stateDirectory,language,customLanguage,title;
     std::vector<StartupFile> files;
-    bool noSession = false,multiInstance = false,readOnly = false,monitor = false;
+    bool noSession = false,multiInstance = false,readOnly = false,monitor = false,monitoringMode = false;
     bool fullReadOnly = false,savingForbidden = false,exportFunctionList = false,quickPrint = false;
     bool hideTabbar = false,alwaysOnTop = false,recursive = false,foldersAsWorkspace = false,openSession = false,help = false;
     int x = 0,y = 0;

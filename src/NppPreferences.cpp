@@ -147,10 +147,6 @@ bool readNppPreferences(pugi::xml_node configs,EditorSettings &s,NppImportReport
             auto found = std::find(choices.begin(),choices.end(),value);
             if (!value.empty() && found == choices.end()) valid = false;
             else if (found != choices.end()) { s.toolbarStyle = int(found-choices.begin()); ++report.preferences; }
-        } else if (name == "globalOverride") {
-            boolean("fg",s.overrideForeground); boolean("bg",s.overrideBackground);
-            boolean("font",s.overrideFont); boolean("fontSize",s.overrideFontSize);
-            boolean("bold",s.overrideBold); boolean("italic",s.overrideItalic); boolean("underline",s.overrideUnderline);
         } else if (name == "DialogFont") {
             integer("size",s.dialogFontSize,0,65535); text("fontName",s.dialogFontFace);
         } else if (name == "titleBar") {
@@ -213,6 +209,7 @@ bool readNppPreferences(pugi::xml_node configs,EditorSettings &s,NppImportReport
             s.documentExtColumn = !withoutExt; s.documentPathColumn = !withoutPath;
             integer("fileSwitcherExtWidth",s.documentExtWidth,0,INT_MAX);
             integer("fileSwitcherPathWidth",s.documentPathWidth,0,INT_MAX);
+            boolean("docPeekOnTab",s.docPeekOnTab);
             boolean("sortFunctionList",s.functionSort);
         } else if (name == "RememberLastSession") textBool(s.restoreSession);
         else if (name == "DetectEncoding") textBool(s.detectEncoding);
@@ -373,8 +370,6 @@ bool readNppPreferences(pugi::xml_node configs,EditorSettings &s,NppImportReport
             boolean("wrappedLines",s.finderWrap); boolean("purgeBeforeEverySearch",s.finderPurge);
             boolean("showOnlyOneEntryPerFoundLine",s.finderOneEntryPerLine);
             boolean("FiF_ignoreunsavedChangesInOpenedFiles",s.folderPreferDisk);
-        } else if (name == "DarkMode") {
-            bool enabled = s.theme == "Dark"; boolean("enable",enabled); s.theme = enabled ? "Dark" : "Light";
         } else known = false;
         if (!valid) { error = "原版偏好参数无效或不支持："+name; return false; }
         if (!known) report.omitted.push_back(name);

@@ -29,33 +29,24 @@ bool nativeEditorDropFiles(NativeEditor *editor,const std::vector<std::string> &
 void nativeEditorMiddle(NativeEditor *editor,bool down);
 #endif
 
-inline void runTabPaletteTests(const std::filesystem::path &root) {
+inline void runTabPaletteTests() {
     EditorSettings settings;
     require(TabColours::resolve(TabColours::palette(0),settings) == 0xf3f0cb &&
         TabColours::resolve(TabColours::palette(2),settings) == 0xcbdbf3 &&
         TabColours::resolve(TabColours::palette(2),settings,true) == 0x4585e4,
         "original XML palette and saturated active colour use integer Windows HLS");
-    settings.theme = "Dark";
-    require(TabColours::resolve(TabColours::palette(0),settings) == 0x807748,
-        "dark palette follows original RGB to integer HLS round trip");
-    settings.theme = "Light";
-    const auto theme = (root/"tab-theme.xml").u8string(); std::string error;
-    require(writeFileAtomic(theme,R"XML(<NotepadPlus><LexerStyles/><GlobalStyles>
-        <WidgetStyle name="Tab color 3" styleID="0" bgColor="FF0000"/>
-        <WidgetStyle name="Tab color dark mode 3" styleID="0" bgColor="0000FF"/>
-        </GlobalStyles></NotepadPlus>)XML",error) && importTheme(theme,settings,error),
-        "import original tab palette widget styles");
-    require(TabColours::resolve(TabColours::palette(2),settings) == 0xff0000,
-        "palette widget BGR storage converts to actual RGB");
-    settings.theme = "Dark";
-    require(TabColours::resolve(TabColours::palette(2),settings) == 0x0000ff,
-        "theme change preserves colour identity while selecting dark custom palette");
+    LanguageStyle tab{"*",0,-1,0x0000ff}; tab.name = "Tab color 3";
+    settings.styles = {tab};
+    require(TabColours::resolve(TabColours::palette(2),settings) == 0xff0000 &&
+        TabColours::resolve(TabColours::palette(0),settings) == 0xf3f0cb,
+        "custom palette BGR storage converts to RGB without changing unrelated slots");
     settings = EditorSettings{};
     settings.tabPinButton = true;
     wxFrame window(nullptr,wxID_ANY,"Tab palette");
     TabColourState state{TabColours::palette(2),true};
     PreferenceTabArt art(settings,[](wxWindow *) { return true; },[&](wxWindow *) { return state; });
-    wxBitmap bitmap(240,60,32); wxMemoryDC dc(bitmap);
+    const auto canvas = window.FromDIP(wxSize(240,80));
+    wxBitmap bitmap(canvas.x,canvas.y,32); wxMemoryDC dc(bitmap);
     wxAuiNotebookPage page; page.caption = "Palette"; page.window = &window;
     const auto pixel = [&](int x,int y) {
         dc.SelectObject(wxNullBitmap);
@@ -63,15 +54,15 @@ inline void runTabPaletteTests(const std::filesystem::path &root) {
         require(image.IsOk(),"read tab drawing bitmap");
         return (image.GetRed(x,y)<<16)|(image.GetGreen(x,y)<<8)|image.GetBlue(x,y);
     };
-    art.DrawPageTab(dc,&window,page,wxRect(0,0,240,60));
-    require(pixel(2,page.rect.height/2) == 0xcbdbf3,"inactive horizontal tab fills complete original colour background");
+    art.DrawPageTab(dc,&window,page,wxRect(wxPoint(),canvas));
+    require(pixel(window.FromDIP(4),page.rect.height/2) == 0xcbdbf3,"inactive horizontal tab fills complete original colour background");
     require(std::any_of(page.buttons.begin(),page.buttons.end(),[](const auto &button) {
         return button.id == wxAUI_BUTTON_PIN && !button.rect.IsEmpty() && (button.curState&wxAUI_BUTTON_STATE_CHECKED);
     }),"pinned horizontal tab draws checked pin at an actionable rectangle");
-    page.active = true; art.DrawPageTab(dc,&window,page,wxRect(0,0,240,60));
+    page.active = true; art.DrawPageTab(dc,&window,page,wxRect(wxPoint(),canvas));
     require(pixel(window.FromDIP(12),page.rect.height-window.FromDIP(3)) == 0x4585e4,
         "active focused horizontal tab retains saturated custom colour in its bottom indicator");
-    state.focused = false; art.DrawPageTab(dc,&window,page,wxRect(0,0,240,60));
+    state.focused = false; art.DrawPageTab(dc,&window,page,wxRect(wxPoint(),canvas));
     require(pixel(window.FromDIP(12),page.rect.height-window.FromDIP(3)) == 0xcbdbf3,
         "active other-view tab retains unsaturated custom colour in its bottom indicator");
     dc.SelectObject(wxNullBitmap);
@@ -81,7 +72,7 @@ inline void runWindowTabParityTests(const std::filesystem::path &temp) {
     std::fprintf(stderr,"[main-tabs] window parity start\n");
     const auto root = temp/"window-parity";
     std::filesystem::create_directories(root);
-    runTabPaletteTests(root);
+    runTabPaletteTests();
     {
     MainFrame frame((root/"state").u8string()); frame.Show();
     std::string error;
@@ -93,6 +84,47 @@ inline void runWindowTabParityTests(const std::filesystem::path &temp) {
     }
     auto *book = frame.tabs_;
     frame.SelectDocument(ids[0]);
+    {
+        const int id = ids[1];
+        const auto file = W(frame.app_.documentPath(id));
+        require(!frame.app_.settings().docPeekOnTab && file.EndsWith("file2.txt") &&
+            frame.TabToolTip(id,"file2.txt") == file,"tab preview is off by default and preserves the path");
+        SettingsDialog dialog(&frame,frame.app_.settings(),{});
+        auto *peek = dynamic_cast<wxCheckBox *>(dialog.FindWindowByName("doc_peek_on_tab",&dialog));
+        require(peek && !peek->GetValue(),"tab preferences expose the document preview option");
+        peek->SetValue(true);
+        auto settings = frame.app_.settings(); settings.docPeekOnTab = dialog.result().docPeekOnTab;
+        require(settings.docPeekOnTab && frame.app_.setSettings(settings),"enable tab preview");
+        wxTheApp->Yield(true); frame.Layout();
+        auto *control = book->GetActiveTabCtrl();
+        require(control != nullptr,"active group has a native tab strip");
+        control->Refresh(); control->Update();
+        const int index = control->GetIdxFromWindow(frame.PageInGroup(id,book));
+        require(index != wxNOT_FOUND,"inactive document has a native tab");
+        const auto rect = control->GetPage(index).rect;
+        const wxPoint point(rect.x+rect.width/2,rect.y+rect.height/2);
+        auto *editor = frame.Views(id)->primary();
+        const std::string draft = "\r\n\t中文😀\rthird\nfourth\nfifth\nsixth\nseventh\n"+std::string(2010,'a')+"😀\nhidden";
+        editor->send(SCI_APPENDTEXT,draft.size(),reinterpret_cast<intptr_t>(draft.data()));
+        editor->send(SCI_SETSEL,1,4);
+        auto *focus = wxWindow::FindFocus();
+        wxMouseEvent hover(wxEVT_MOTION); hover.SetPosition(point); hover.SetEventObject(control);
+        control->GetEventHandler()->ProcessEvent(hover);
+        const auto tip = control->GetToolTipText();
+        require(tip.StartsWith(file+"\n\nfile2.txt\n    中文😀\nthird") && tip.Contains("…") &&
+            !tip.Contains("hidden") && tip.size() < file.size()+200,
+            "native hover previews the bounded in-memory UTF-8 draft with normalized line endings");
+        require(frame.SelectedId() == ids[0] && frame.app_.activeDocument() == ids[0] &&
+            wxWindow::FindFocus() == focus && editor->send(SCI_GETANCHOR) == 1 && editor->send(SCI_GETCURRENTPOS) == 4 &&
+            frame.TabToolTip(ids[0],"file10.txt") == W(frame.app_.documentPath(ids[0])),
+            "hover preserves focus, selection and document identity and skips the visible document");
+        wxMouseEvent leave(wxEVT_LEAVE_WINDOW); leave.SetEventObject(control);
+        control->GetEventHandler()->ProcessEvent(leave);
+        require(!control->GetToolTip(),"leaving the native tab strip clears the preview");
+        editor->send(SCI_UNDO);
+        require(!editor->send(SCI_GETMODIFY) && frame.TabToolTip(id,"file2.txt") == file+"\n\nfile2.txt",
+            "next hover reflects undo without reading the file from disk");
+    }
     frame.windowCommand(CmdWindowNameAsc);
     require(frame.GroupOrder(book) == std::vector<int>({ids[2],ids[1],ids[0]}) &&
         frame.SelectedId() == ids[0],"original natural window sort applies to visible tabs and keeps selected document");
@@ -171,7 +203,7 @@ inline void runWindowTabParityTests(const std::filesystem::path &temp) {
     require(frame.GroupOrder(frame.tabs_).back() == diskId,"paged tab moves to last using original command");
     invoke(CmdTabColorNone); require(disk->tabColor() == -1,"paged remove colour clears persisted colour");
     frame.SelectDocument(ids[0]); invoke(CmdTabColor1);
-    require(frame.tabDecorations_[ids[0]].second == TabColours::palette(0),"ordinary fixed colour command retains theme palette identity");
+    require(frame.tabDecorations_[ids[0]].second == TabColours::palette(0),"ordinary fixed colour command retains palette identity");
     settings = frame.app_.settings(); settings.tabVertical = true; settings.tabCompactLength = 5;
     settings.tabPinButton = true; settings.tabReduced = true; settings.tabInactiveButtons = false;
     require(frame.app_.setSettings(settings),"apply vertical tab preferences");
@@ -189,6 +221,16 @@ inline void runWindowTabParityTests(const std::filesystem::path &temp) {
         wxMouseEvent event(type); event.SetPosition(point); strip->GetEventHandler()->ProcessEvent(event);
     };
     const auto bodyPoint = [](const wxRect &rect) { return wxPoint(rect.x+rect.width/2,rect.GetBottom()-8); };
+    {
+        const auto row = std::find_if(strip->rows().begin(),strip->rows().end(),[&](const auto &r) { return r.id == ids[1]; });
+        require(row != strip->rows().end(),"vertical strip contains inactive document");
+        const auto index = size_t(row-strip->rows().begin());
+        strip->ScrollToRow(index); mouse(wxEVT_MOTION,bodyPoint(strip->rowRect(index)));
+        require(strip->GetToolTipText() == W(frame.app_.documentPath(ids[1]))+"\n\nfile2.txt" &&
+            frame.SelectedId() == ids[0] && frame.TabToolTip(diskId,"utf16.txt") == "utf16.txt",
+            "vertical hover uses the same text preview and skips paged data");
+        mouse(wxEVT_LEAVE_WINDOW,{}); strip->ScrollToRow(0);
+    }
     mouse(wxEVT_LEFT_DOWN,bodyPoint(strip->rowRect(0)));
     mouse(wxEVT_LEFT_UP,bodyPoint(strip->rowRect(0)));
     require(frame.SelectedId() == clickId,"actual vertical row click activates ordinary or paged document");
@@ -270,9 +312,11 @@ inline void runWindowTabParityTests(const std::filesystem::path &temp) {
     const auto row = list->FindItem(-1,static_cast<wxUIntPtr>(ids[0]));
     require(row != -1 && list->GetItemBackgroundColour(row) == tabWxColour(TabColours::resolve(TabColours::palette(1),frame.app_.settings())),
         "ordinary document list row follows the chosen tab palette");
-    imported = frame.app_.settings(); imported.theme = "Dark"; require(frame.app_.setSettings(imported),"switch tab palette to dark theme");
-    require(list->GetItemBackgroundColour(row) == tabWxColour(TabColours::resolve(TabColours::palette(1),imported)),
-        "visible document list immediately repaints palette on theme change");
+    imported = frame.app_.settings();
+    LanguageStyle tabColour{"*",0,-1,0x0000ff}; tabColour.name = "Tab color 2";
+    imported.styles.push_back(tabColour);
+    require(frame.app_.setSettings(imported) && list->GetItemBackgroundColour(row) == tabWxColour(0xff0000),
+        "visible document list immediately repaints a changed palette entry");
     const auto fullMenu = std::filesystem::path(__FILE__).parent_path()/"fixtures"/"npp-tabContextMenu.xml";
     require(readNppConfiguration(fullMenu.u8string(),imported,error) && imported.tabContextMenu.size() == 39 &&
         frame.app_.setSettings(imported),("entire original tab menu sample imports without dropped commands: "+error).c_str());

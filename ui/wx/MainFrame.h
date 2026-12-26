@@ -66,6 +66,7 @@ void runUtilityPanelParityTests(const std::filesystem::path &);
 void runNddBatchTests(const std::filesystem::path &);
 
 namespace notepadsharp::wxui {
+class TrayIcon;
 class MainFrame final : public LanguageFrame, public Host {
     friend void ::runWindowTabParityTests(const std::filesystem::path &);
     friend void ::runSearchPreferencesTests(const std::filesystem::path &);
@@ -102,6 +103,7 @@ public:
     CharacterRangeRequest promptCharacterRange(const CharacterRangeRequest &initial) override;
     bool clipboardFormat(const std::string &format,std::string &bytes) override;
     void copyAllDocumentNames(bool fullPaths) override;
+    void CopyDocumentNames(const std::vector<int> &ids,bool fullPaths);
     void WriteClipboardText(const std::string &text);
     bool macroProgress(size_t actions,bool finished) override;
     bool selectionProgress(uint64_t units,bool finished) override;
@@ -125,6 +127,10 @@ public:
     bool AddWorkspaceFolder(const std::string &folder);
     bool fileCommand(Command command) override;
     static int StartupLanguage(const std::string &name);
+    bool CanAcceptForwardedFiles() const {
+        return IsEnabled() && !closing_ && !sessionIOBusy_ && !preparingClose_ && !tabGroupBusy_ &&
+            !app_.macroPlaying() && !startupAutomation_ && pendingStartup_.empty();
+    }
     void ApplyStartup(const StartupOptions &options);
     void ApplyPendingStartup();
     explicit MainFrame(std::string stateDirectory = {},bool restoreSession = true);
@@ -288,6 +294,7 @@ private:
     wxPanel *tabContainers_[2]{};
     VerticalTabs *verticalTabs_[2]{};
     std::map<int,wxString> tabTitles_;
+    bool docPeekOnTab_ = false;
     std::map<int,std::pair<bool,int>> tabDecorations_;
     std::map<wxAuiNotebook *,std::vector<int>> draggingOrders_;
     // Tab art outlives the frame's members during native child destruction.
@@ -372,7 +379,12 @@ private:
     std::vector<wxWindowIDRef> importedIds_,windowIds_;
     std::string stateDirectory_;
     wxString startupTitle_;
-    bool startupHideTabbar_ = false;
+    bool startupHideTabbar_ = false, monitoringMode_ = false;
+    wxTimer cycleSave_;
+#if defined(__WXMSW__) && wxUSE_TASKBARICON
+    std::unique_ptr<TrayIcon> tray_;
+    void SetTrayMode(bool enabled);
+#endif
     void SetEditorTitle(const wxString &title);
     std::function<bool(const std::vector<std::string> &,std::string &,const std::string &)> processLauncher_;
     std::function<bool(bool,const std::string &,std::string &)> fileLauncher_;
@@ -494,6 +506,8 @@ private:
     static void AddWindowActions(wxMenu *menu);
     void OnMenu(wxCommandEvent &event);
     void OnMenuOpen(wxMenuEvent &event);
+    wxString TabToolTip(int id,const wxString &title) const;
+    void OnTabHover(wxMouseEvent &event);
     void OnTabDoubleClick(wxMouseEvent &event);
     void OnPageChanged(wxAuiNotebookEvent &event);
     void OnPageClose(wxAuiNotebookEvent &event);

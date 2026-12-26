@@ -111,6 +111,8 @@ bool writeFileAtomic(const std::string &path, const std::string &bytes, std::str
     if (!in) { error = "无法读取现有文件。"; return false; }
     std::string expected((std::istreambuf_iterator<char>(in)),{});
     if (in.bad()) { error = "无法读取现有文件。"; return false; }
+    // Windows cannot replace the target while this stream holds it open.
+    in.close();
     return atomicWrite(path,&expected,bytes,error);
 }
 

@@ -58,10 +58,10 @@ uint16_t unit(const std::string &s,size_t i,bool big) {
 }
 }
 
-bool needsDiskDocument(const std::string &path) {
+bool needsDiskDocument(const std::string &path,uint64_t ordinaryLimit) {
     std::error_code ec;
     const auto size = fs::file_size(fs::u8path(path),ec);
-    if (!ec && size > DiskDocument::NormalLimit) return true;
+    if (!ec && size > std::min(ordinaryLimit,DiskDocument::NormalLimit)) return true;
     std::ifstream in(fs::u8path(path),std::ios::binary);
     std::array<char,4096> prefix{};
     in.read(prefix.data(),prefix.size());

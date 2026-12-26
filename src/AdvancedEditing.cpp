@@ -10,6 +10,7 @@ void App::insertColumn(const ColumnRequest &request) {
     const auto budget = ResourceLimits::mib(settings_.resources.selectionTextMiB);
     std::string checked,error;
     if (!validColumnRequest(request) || request.text.size() > budget ||
+        !TextEncoding::encode(request.prefix,"UTF-8",checked,error) ||
         !TextEncoding::encode(request.text,"UTF-8",checked,error)) {
         host_.alert("列插入内容无效：只支持单行文字，编号宽度为 0–64。"); return;
     }

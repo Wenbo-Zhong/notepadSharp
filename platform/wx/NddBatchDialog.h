@@ -35,9 +35,12 @@ public:
     NddBatch::Request request() const;
     void preview();
     void execute();
+    std::string resultPath(long row) const;
     const NddBatch::Plan &plan() const { return plan_; }
 private:
+    class DirectoryDrop;
     bool encoding_,busy_ = false;
+    size_t revision_ = 0;
     wxTextCtrl *directory_,*filters_,*value_;
     wxCheckBox *recursive_;
     wxChoice *operation_,*source_,*target_;
@@ -45,7 +48,11 @@ private:
     wxStaticText *status_;
     wxButton *execute_;
     NddBatch::Blocked blocked_;
+    NddBatch::Request previewInput_;
     NddBatch::Plan plan_;
+    void invalidate();
+    bool matchesPreview() const;
+    void showResultMenu(long row);
     void display();
-    bool work(const std::function<void(const NddBatch::Cancel &)> &run);
+    void work(const std::function<void(NddBatch::Plan &,const NddBatch::Cancel &)> &run);
 };
